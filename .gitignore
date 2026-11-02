@@ -1,0 +1,40 @@
+# Секреты и переменные окружения
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.cert
+service-account*.json
+*.json.bak*
+
+# Персистентные данные, сессии мессенджеров и медиа
+data/
+logs/
+*.tar.gz
+.dialog_format_store.json
+.baileys_auth/
+.baileys_auth*/
+auth_info_baileys/
+wa_qr.png
+
+# Базы данных
+*.db
+*.sqlite
+*.sqlite3
+
+# Node зависимости и сборка
+node_modules/
+dist/
+build/
+*.tsbuildinfo
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# Временные файлы и ОС
+tmp/
+.tmp/
+*.swp
+.DS_Store
+Thumbs.db
