@@ -34,7 +34,7 @@ const VOICE_TTL_MS = 60 * 60 * 1000;
 const PUBLIC_BASE_URL = (
   process.env.PUBLIC_BASE_URL || 'https://hypsometrically-proconciliation-shavonda.ngrok-free.dev'
 ).replace(/\/+$/, '');
-const DEFAULT_MANYCHAT_API_KEY = '5876281:1c6515552f32b746dee197f32f1e4d7b';
+const DEFAULT_MANYCHAT_API_KEY = "";
 
 export function createInstagramAdapter(deps: InstagramAdapterDeps): ChannelAdapter {
   const log = deps.logger.child({ adapter: 'instagram' });
