@@ -1,19 +1,33 @@
 // OWNER: PROMPT 2 (Каналы + Ingress + HTTP-сервер ядра).
 //
-// Внутренний шина-мост: admin/server.ts принимает POST вебхука Instagram/Manychat,
+// Внутренняя шина-мост: admin/server.ts принимает POST вебхука Inrō (Instagram Direct),
 // а channels/instagram.ts регистрирует здесь обработчик (нормализация + эмит в onMessage).
 
-export interface InstagramInboundPayload {
-  subscriber_id?: number | string;
-  sender_id?: number | string;
-  user_id?: number | string;
-  id?: number | string;
-  text?: string;
-  last_input_text?: string;
-  name?: string;
-  first_name?: string;
-  last_name?: string;
+export interface InroContact {
+  id: number;
   username?: string;
+  name?: string;
+  [key: string]: unknown;
+}
+
+export interface InroMessage {
+  id: number | string;
+  content?: string;
+  message_type?: string;
+  received?: boolean;
+  received_at?: string;
+  [key: string]: unknown;
+}
+
+/**
+ * Inrō шлёт вебхук конвертом {event, data:{contact, message}}; тестовые доставки из
+ * их API приходят плоско, без обёртки — {contact, message}. Обрабатываем оба вида.
+ */
+export interface InstagramInboundPayload {
+  event?: string;
+  data?: { contact?: InroContact; message?: InroMessage };
+  contact?: InroContact;
+  message?: InroMessage;
   [key: string]: unknown;
 }
 

@@ -1,6 +1,6 @@
 // OWNER: PROMPT 2 (Каналы + Ingress + HTTP-сервер ядра).
 //
-// InstagramAdapter — канал Instagram Direct (через Manychat Send Content API).
+// InstagramAdapter — канал Instagram Direct через Inrō MCP (https://api.inro.social/mcp).
 
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -27,20 +27,57 @@ export interface InstagramAdapterDeps {
   logger: Logger;
 }
 
-const MANYCHAT_API_URL = 'https://api.manychat.com/fb/sending/sendContent';
 const execFileAsync = promisify(execFile);
 const VOICE_DIR = path.join(os.tmpdir(), 'ig-voice');
 const VOICE_TTL_MS = 60 * 60 * 1000;
-const PUBLIC_BASE_URL = (
-  process.env.PUBLIC_BASE_URL || 'https://hypsometrically-proconciliation-shavonda.ngrok-free.dev'
-).replace(/\/+$/, '');
-const DEFAULT_MANYCHAT_API_KEY = "";
+const PUBLIC_BASE_URL = (process.env.PUBLIC_BASE_URL || 'https://52-63-216-84.sslip.io').replace(
+  /\/+$/,
+  '',
+);
+
+const INRO_MCP_URL = process.env.INRO_MCP_URL || 'https://api.inro.social/mcp';
+const INRO_API_KEY = process.env.INRO_API_KEY || '';
+
+let rpcId = 0;
+
+/** Вызов инструмента Inrō MCP (JSON-RPC tools/call) — общий для sendText/sendVoice. */
+async function callInroTool(toolName: string, args: Record<string, unknown>): Promise<unknown> {
+  const res = await fetch(INRO_MCP_URL, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${INRO_API_KEY}`,
+      'Content-Type': 'application/json',
+      Accept: 'application/json, text/event-stream',
+    },
+    body: JSON.stringify({
+      jsonrpc: '2.0',
+      id: ++rpcId,
+      method: 'tools/call',
+      params: { name: toolName, arguments: args },
+    }),
+  });
+
+  const resText = await res.text();
+  if (!res.ok) {
+    throw new Error(`Inrō MCP HTTP ${res.status}: ${resText}`);
+  }
+
+  const parsed = JSON.parse(resText);
+  if (parsed.error) {
+    throw new Error(`Inrō MCP RPC error: ${JSON.stringify(parsed.error)}`);
+  }
+  if (parsed.result?.isError) {
+    throw new Error(`Inrō tool error: ${parsed.result.content?.[0]?.text ?? resText}`);
+  }
+  const text = parsed.result?.content?.[0]?.text;
+  return text ? JSON.parse(text) : parsed.result;
+}
 
 export function createInstagramAdapter(deps: InstagramAdapterDeps): ChannelAdapter {
   const log = deps.logger.child({ adapter: 'instagram' });
   let handler: IncomingMessageHandler | null = null;
 
-  // Раздача сгенерированных голосовых файлов (Instagram забирает аудио по публичному HTTPS-URL).
+  // Раздача сгенерированных голосовых файлов (Inrō забирает аудио по публичному HTTPS-URL).
   coreHttpServer.register('GET', '/media/voice/:file', async (ctx) => {
     const file = ctx.params.file ?? '';
     if (!/^[0-9a-f-]{36}\.m4a$/.test(file)) {
@@ -75,58 +112,59 @@ export function createInstagramAdapter(deps: InstagramAdapterDeps): ChannelAdapt
     }
   }
 
-  const apiKey =
-    process.env.MANYCHAT_API_KEY ||
-    process.env.MANYCHAT_API_TOKEN ||
-    DEFAULT_MANYCHAT_API_KEY;
+  function parseContactId(to: string): number {
+    const cleanIdStr = to.replace(/^ig:/i, '').trim();
+    const contactId = parseInt(cleanIdStr, 10);
+    if (isNaN(contactId) || contactId <= 0) {
+      throw new Error(`Invalid Inrō contact id: ${to}`);
+    }
+    return contactId;
+  }
 
   async function handleInbound(payload: InstagramInboundPayload): Promise<void> {
-    const rawId =
-      payload.subscriber_id ??
-      payload.sender_id ??
-      payload.user_id ??
-      payload.id;
+    if (payload.event && payload.event !== 'message.received') {
+      return; // contact.created/updated и т.п. — не входящие сообщения
+    }
 
-    if (!rawId) {
-      log.warn('Instagram inbound пропущен: отсутствует subscriber_id/sender_id', { payload });
+    const data = payload.data ?? payload; // конверт {event,data} либо плоский тест-пейлоад
+    const contact = data.contact;
+    const message = data.message;
+
+    if (!contact?.id || !message) {
+      log.warn('Instagram inbound пропущен: нет contact/message в payload', { payload });
       return;
     }
 
-    const rawText =
-      typeof payload.text === 'string' && payload.text.trim().length > 0
-        ? payload.text.trim()
-        : typeof payload.last_input_text === 'string' && payload.last_input_text.trim().length > 0
-          ? payload.last_input_text.trim()
-          : '';
+    if (message.received === false) {
+      return; // эхо собственного исходящего сообщения, не входящее
+    }
 
+    const rawText = typeof message.content === 'string' ? message.content.trim() : '';
     if (!rawText) {
       log.warn('Instagram inbound пропущен: пустой текст', { payload });
       return;
     }
 
-    const subscriberId = String(rawId).trim();
-    const messageId = `ig_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
-
+    const messageId = `ig_${message.id}`;
     const incoming: IncomingMessage = {
       id: messageId,
       channel: 'instagram',
-      from: `ig:${subscriberId}`,
+      from: `ig:${contact.id}`,
       kind: 'text',
       text: rawText,
-      timestamp: Date.now(),
+      timestamp: message.received_at ? Date.parse(message.received_at) : Date.now(),
       raw: payload,
     };
 
     if (!handler) {
-      log.warn('Instagram inbound: handler не зарегистрирован', { messageId, subscriberId });
+      log.warn('Instagram inbound: handler не зарегистрирован', { messageId, contactId: contact.id });
       return;
     }
 
     try {
       log.info('Instagram inbound получен и передан оркестратору', {
         id: messageId,
-        from: `ig:${subscriberId}`,
-        subscriberId,
+        from: `ig:${contact.id}`,
         textLen: rawText.length,
       });
       await handler(incoming);
@@ -144,7 +182,7 @@ export function createInstagramAdapter(deps: InstagramAdapterDeps): ChannelAdapt
 
     async start(): Promise<void> {
       setInstagramInboundHandler(handleInbound);
-      log.info('InstagramAdapter запущен');
+      log.info('InstagramAdapter (Inrō) запущен');
     },
 
     async stop(): Promise<void> {
@@ -153,79 +191,30 @@ export function createInstagramAdapter(deps: InstagramAdapterDeps): ChannelAdapt
     },
 
     async sendText(to: string, text: string): Promise<void> {
-      const cleanIdStr = to.replace(/^ig:/i, '').replace(/^manychat:/i, '').trim();
-      const subscriberId = parseInt(cleanIdStr, 10);
-
-      if (isNaN(subscriberId) || subscriberId <= 0) {
-        log.error('Instagram sendText: невалидный subscriber_id', { to });
-        throw new Error(`Invalid Manychat subscriber_id: ${to}`);
+      if (!INRO_API_KEY) {
+        log.warn('Instagram sendText пропущен: INRO_API_KEY не задан', { to });
+        return;
       }
-
-      const payload = {
-        subscriber_id: subscriberId,
-        data: {
-          version: 'v2',
-          content: {
-            type: 'instagram',
-            messages: [
-              {
-                type: 'text',
-                text: text,
-              },
-            ],
-          },
-        },
-      };
-
-      log.info('Instagram sendText: отправка запроса в Manychat API', {
-        url: MANYCHAT_API_URL,
-        subscriberId,
-        textLen: text.length,
-        hasApiKey: Boolean(apiKey),
-      });
-
+      const contactId = parseContactId(to);
+      log.info('Instagram sendText: отправка через Inrō', { contactId, textLen: text.length });
       try {
-        const res = await fetch(MANYCHAT_API_URL, {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${apiKey}`,
-            'Content-Type': 'application/json',
-            Accept: 'application/json',
-          },
-          body: JSON.stringify(payload),
+        const result = await callInroTool('send_message', {
+          contact_ids: [contactId],
+          content: text,
         });
-
-        const resText = await res.text();
-
-        if (!res.ok) {
-          log.error('Manychat API вернул ошибку отправки', {
-            status: res.status,
-            subscriberId,
-            responseBody: resText,
-          });
-          throw new Error(`Manychat API Error ${res.status}: ${resText}`);
-        }
-
-        log.info('Instagram sendText: сообщение успешно отправлено клиенту', {
-          status: res.status,
-          subscriberId,
-          responseBody: resText,
-        });
+        log.info('Instagram sendText: сообщение поставлено в очередь Inrō', { contactId, result });
       } catch (error: any) {
-        log.error('Исключение при вызове Manychat API', {
-          subscriberId,
-          error: error?.message || error,
-        });
+        log.error('Ошибка при вызове Inrō send_message', { contactId, error: error?.message || error });
         throw error;
       }
     },
 
     async sendVoice(to: string, audio: Uint8Array | Buffer): Promise<void> {
-      const cleanIdStr = to.replace(/^ig:/i, '').replace(/^manychat:/i, '').trim();
-      const subscriberId = parseInt(cleanIdStr, 10);
-      if (isNaN(subscriberId) || subscriberId <= 0) {
-        throw new Error(`Invalid Manychat subscriber_id: ${to}`);
+      if (!INRO_API_KEY) {
+        log.warn('Instagram sendVoice пропущен: INRO_API_KEY не задан', { to });
+        return;
       }
+      const contactId = parseContactId(to);
 
       await fsp.mkdir(VOICE_DIR, { recursive: true });
       void cleanupVoice();
@@ -240,26 +229,21 @@ export function createInstagramAdapter(deps: InstagramAdapterDeps): ChannelAdapt
       }
 
       const url = `${PUBLIC_BASE_URL}/media/voice/${id}.m4a`;
-      const payload = {
-        subscriber_id: subscriberId,
-        data: { version: 'v2', content: { type: 'instagram', messages: [{ type: 'audio', url }] } },
-      };
-      log.info('Instagram sendVoice: отправка аудио в Manychat API', { subscriberId, url });
-      const res = await fetch(MANYCHAT_API_URL, {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${apiKey}`,
-          'Content-Type': 'application/json',
-          Accept: 'application/json',
-        },
-        body: JSON.stringify(payload),
-      });
-      const resText = await res.text();
-      if (!res.ok) {
-        log.error('Manychat API вернул ошибку отправки аудио', { status: res.status, responseBody: resText });
-        throw new Error(`Manychat API Error ${res.status}: ${resText}`);
+      log.info('Instagram sendVoice: отправка аудио через Inrō', { contactId, url });
+      try {
+        const result = await callInroTool('send_message', {
+          contact_ids: [contactId],
+          message_type: 'audio',
+          audio: url,
+        });
+        log.info('Instagram sendVoice: аудио поставлено в очередь Inrō', { contactId, result });
+      } catch (error: any) {
+        log.error('Ошибка при вызове Inrō send_message (audio)', {
+          contactId,
+          error: error?.message || error,
+        });
+        throw error;
       }
-      log.info('Instagram sendVoice: аудио отправлено', { status: res.status, subscriberId, responseBody: resText });
     },
 
     async downloadMedia(message: IncomingMessage): Promise<MediaPayload> {

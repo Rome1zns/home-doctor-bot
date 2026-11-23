@@ -19,7 +19,7 @@ import type {
   EscalationService,
   MemoryService,
 } from '../domain/index.js';
-import { verifyMetaSignature } from '../ingress/verifySignature.js';
+import { verifyMetaSignature, verifyInroSignature } from '../ingress/verifySignature.js';
 import { getCloudInboundHandler } from '../channels/cloudWebhookBus.js';
 import { getInstagramInboundHandler } from '../channels/instagramWebhookBus.js';
 import { getSupabase } from '../db/client.js';
@@ -170,6 +170,25 @@ export function createAdminServer(deps: AdminServerDeps): AdminServer {
     } catch {
       sendJson(ctx.res, 400, { error: 'invalid_json' });
       return;
+    }
+
+    const inroSecret = process.env.INRO_WEBHOOK_SECRET;
+    if (inroSecret) {
+      const validSignature = verifyInroSignature(
+        ctx.body,
+        headerValue(ctx.req.headers, 'svix-id'),
+        headerValue(ctx.req.headers, 'svix-timestamp'),
+        headerValue(ctx.req.headers, 'svix-signature'),
+        inroSecret,
+      );
+      if (!validSignature) {
+        // Soft-check: схема подписи Inrō не подтверждена живой доставкой (см.
+        // verifyInroSignature). Логируем, но не блокируем, чтобы не потерять
+        // реальные сообщения клиентов из-за возможно неверно угаданного формата.
+        log.warn('вебхук instagram (Inrō): подпись не подтверждена', {
+          hasSvixHeaders: Boolean(headerValue(ctx.req.headers, 'svix-signature')),
+        });
+      }
     }
 
     sendJson(ctx.res, 200, { received: true });

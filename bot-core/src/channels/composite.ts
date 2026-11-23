@@ -1,6 +1,6 @@
 // OWNER: PROMPT 2 (Каналы + Ingress + HTTP-сервер ядра).
 //
-// CompositeChannelAdapter — объединяет WhatsApp (Baileys) и Instagram Direct (Manychat)
+// CompositeChannelAdapter — объединяет WhatsApp (Baileys) и Instagram Direct (Inrō)
 // в один ChannelAdapter для одновременного параллельного обслуживания клиентов в обоих каналах.
 
 import type { Logger } from '../config/logger.js';
@@ -71,8 +71,8 @@ export function createCompositeAdapter(deps: CompositeAdapterDeps): ChannelAdapt
 
     async sendText(to: string, text: string): Promise<void> {
       // Маршрутизация:
-      // Если адресат явно помечен ig: или manychat: -> отправляем в Instagram
-      if (to.startsWith('ig:') || to.startsWith('manychat:')) {
+      // Если адресат явно помечен ig: -> отправляем в Instagram
+      if (to.startsWith('ig:')) {
         log.info('Маршрутизация исходящего сообщения в Instagram Direct (явный префикс)', { to });
         await deps.instagram.sendText(to, text);
         return;
@@ -85,13 +85,13 @@ export function createCompositeAdapter(deps: CompositeAdapterDeps): ChannelAdapt
         return;
       }
 
-      // Все остальные числовые ID (ID подписчика Manychat) -> в Instagram
+      // Все остальные числовые ID (ID контакта Inrō) -> в Instagram
       log.info('Маршрутизация исходящего сообщения в Instagram Direct', { to });
       await deps.instagram.sendText(to, text);
     },
 
     async sendVoice(to: string, audio: Uint8Array | Buffer): Promise<void> {
-      if (to.startsWith('ig:') || to.startsWith('manychat:')) {
+      if (to.startsWith('ig:')) {
         if (!deps.instagram.sendVoice) {
           throw new Error('sendVoice: Instagram adapter has no sendVoice');
         }
