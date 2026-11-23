@@ -176,18 +176,16 @@ export function createAdminServer(deps: AdminServerDeps): AdminServer {
     if (inroSecret) {
       const validSignature = verifyInroSignature(
         ctx.body,
-        headerValue(ctx.req.headers, 'svix-id'),
-        headerValue(ctx.req.headers, 'svix-timestamp'),
-        headerValue(ctx.req.headers, 'svix-signature'),
+        headerValue(ctx.req.headers, 'x-inro-timestamp'),
+        headerValue(ctx.req.headers, 'x-inro-signature'),
         inroSecret,
       );
       if (!validSignature) {
-        // Soft-check: схема подписи Inrō не подтверждена живой доставкой (см.
-        // verifyInroSignature). Логируем, но не блокируем, чтобы не потерять
-        // реальные сообщения клиентов из-за возможно неверно угаданного формата.
-        log.warn('вебхук instagram (Inrō): подпись не подтверждена', {
-          hasSvixHeaders: Boolean(headerValue(ctx.req.headers, 'svix-signature')),
+        log.warn('вебхук instagram (Inrō): неверная подпись', {
+          hasSignature: Boolean(headerValue(ctx.req.headers, 'x-inro-signature')),
         });
+        sendJson(ctx.res, 403, { error: 'invalid_signature' });
+        return;
       }
     }
 

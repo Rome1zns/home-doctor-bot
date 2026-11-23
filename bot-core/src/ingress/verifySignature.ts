@@ -18,34 +18,26 @@ export const verifyMetaSignature: VerifySignatureFn = (rawBody, signatureHeader,
   return timingSafeEqual(provided, expectedBuf);
 };
 
-// Проверка подписи вебхука Inrō. Секрет, выданный Inrō при создании подписки,
-// имеет вид whsec_<base64> — это формат Svix (используется многими SaaS для
-// подписи вебхуков: заголовки svix-id/svix-timestamp/svix-signature, HMAC-SHA256
-// над `${id}.${timestamp}.${rawBody}`). Схема определена по формату секрета, а НЕ
-// подтверждена эмпирически — тестовая доставка через Inrō API не дошла до сервера
-// в песочнице. Поэтому на вызывающей стороне (admin/server.ts) это пока soft-check
-// (логируем несовпадение, не блокируем) — ужесточить до hard-reject после первого
-// подтверждённого живого вебхука.
+// Проверка подписи вебхука Inrō: HMAC-SHA256('''${timestamp}.${rawBody}''', секрет
+// подписки как есть, включая префикс whsec_) в hex, заголовок X-Inro-Signature
+// вида "sha256=<hex>". Формула подтверждена эмпирически (debug-лог сырого тела
+// + сверка с реальной доставкой через Inrō redeliver), не теоретическая догадка.
 export function verifyInroSignature(
   rawBody: string | Buffer,
-  svixId: string | undefined,
-  svixTimestamp: string | undefined,
-  svixSignature: string | undefined,
+  timestampHeader: string | undefined,
+  signatureHeader: string | undefined,
   secret: string,
 ): boolean {
-  if (!svixId || !svixTimestamp || !svixSignature || !secret) return false;
+  if (!timestampHeader || !signatureHeader || !secret) return false;
 
-  const secretBytes = Buffer.from(secret.replace(/^whsec_/, ''), 'base64');
-  const signedContent = `${svixId}.${svixTimestamp}.${rawBody}`;
-  const expected = createHmac('sha256', secretBytes).update(signedContent).digest('base64');
+  const provided = signatureHeader.replace(/^sha256=/, '');
+  const expected = createHmac('sha256', secret)
+    .update(`${timestampHeader}.`)
+    .update(rawBody)
+    .digest('hex');
+
+  const providedBuf = Buffer.from(provided);
   const expectedBuf = Buffer.from(expected);
-
-  return svixSignature
-    .split(' ')
-    .map((part) => part.split(',')[1])
-    .filter((sig): sig is string => Boolean(sig))
-    .some((sig) => {
-      const provided = Buffer.from(sig);
-      return provided.length === expectedBuf.length && timingSafeEqual(provided, expectedBuf);
-    });
+  if (providedBuf.length !== expectedBuf.length) return false;
+  return timingSafeEqual(providedBuf, expectedBuf);
 }
