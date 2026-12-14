@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 // OWNER: PROMPT 2 (Каналы + Ingress + HTTP-сервер ядра).
 //
 // AdminServer — control-plane ядра на общем node:http сервере (coreHttpServer). Эндпоинты:
@@ -19,9 +20,10 @@ import type {
   EscalationService,
   MemoryService,
 } from '../domain/index.js';
-import { verifyMetaSignature, verifyInroSignature } from '../ingress/verifySignature.js';
+import { verifyMetaSignature } from '../ingress/verifySignature.js';
 import { getCloudInboundHandler } from '../channels/cloudWebhookBus.js';
 import { getInstagramInboundHandler } from '../channels/instagramWebhookBus.js';
+import { getUChatInboundHandler } from '../channels/uchatWebhookBus.js';
 import { getSupabase } from '../db/client.js';
 import { computeManagerResumeAt, pauseForManagerReply } from '../core/managerPause.js';
 import { coreHttpServer, sendJson, type RouteContext } from './coreHttpServer.js';
@@ -107,6 +109,134 @@ export function createAdminServer(deps: AdminServerDeps): AdminServer {
   };
 
   // ── GET /health ─────────────────────────────────────────────────────────
+  
+  coreHttpServer.register('GET', '/doctor-qr/raw', (ctx) => {
+    let qr = '';
+    try {
+      qr = readFileSync('/tmp/wa_qr.txt', 'utf8').trim();
+    } catch {}
+    sendJson(ctx.res, 200, { qr, connected: qr === 'CONNECTED' });
+  });
+
+  coreHttpServer.register('GET', '/doctor-qr', (ctx) => {
+    let qr = '';
+    try {
+      qr = readFileSync('/tmp/wa_qr.txt', 'utf8').trim();
+    } catch {}
+
+    ctx.res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+
+    ctx.res.end(`<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <title>Домашний Доктор — WhatsApp QR</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      font-family: system-ui, -apple-system, sans-serif;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 100vh;
+      margin: 0;
+      background: #0b1120;
+      color: #f8fafc;
+    }
+    .card {
+      background: #1e293b;
+      padding: 2.2rem;
+      border-radius: 1.5rem;
+      text-align: center;
+      max-width: 440px;
+      width: 90%;
+      box-shadow: 0 25px 50px -12px rgba(0,0,0,0.7);
+      border: 1px solid #334155;
+    }
+    h2 { margin: 0 0 0.5rem 0; color: #38bdf8; font-size: 1.5rem; }
+    .inst { color: #94a3b8; font-size: 0.95rem; line-height: 1.5; margin: 0 0 1.2rem 0; }
+    .step { background: #334155; padding: 4px 8px; border-radius: 6px; display: inline-block; margin: 2px; font-weight: 500; color: #f1f5f9; }
+    .qr-container {
+      background: #ffffff;
+      padding: 18px;
+      border-radius: 16px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      margin: 0.5rem 0 1.2rem 0;
+      min-width: 296px;
+      min-height: 296px;
+      box-shadow: 0 10px 15px -3px rgba(0,0,0,0.3);
+    }
+    #qrcode canvas, #qrcode img { display: block !important; margin: 0 auto; width: 260px !important; height: 260px !important; }
+    .status { font-size: 0.85rem; color: #64748b; font-weight: 500; }
+    .connected-card { display: none; }
+    .badge { display: inline-block; padding: 4px 12px; border-radius: 20px; font-size: 0.8rem; background: #0369a1; color: #bae6fd; margin-bottom: 1rem; }
+  </style>
+</head>
+<body>
+  <div class="card" id="mainCard">
+    <div class="badge">Live Sync</div>
+    <h2>Домашний Доктор</h2>
+    <p class="inst">Отсканируйте камерой WhatsApp:<br>
+      <span class="step">WhatsApp</span> &rarr;
+      <span class="step">Связанные устройства</span> &rarr;
+      <span class="step">Привязать</span>
+    </p>
+    <div class="qr-container">
+      <div id="qrcode"></div>
+    </div>
+    <div class="status" id="statusText">Синхронизация с сервером...</div>
+  </div>
+
+  <div class="card connected-card" id="successCard" style="border-color: #22c55e;">
+    <div style="font-size: 3.5rem; margin-bottom: 0.8rem;">✅</div>
+    <h2 style="color: #22c55e;">WhatsApp Подключен!</h2>
+    <p style="color: #94a3b8; line-height: 1.5;">Бот «Домашний доктор» успешно авторизован, находится онлайн и отвечает клиентам с моделью <b>Qwen 3.7 Flash</b>.</p>
+  </div>
+
+  <script>
+    let lastQr = "";
+    let qrcodeObj = null;
+
+    async function poll() {
+      try {
+        const res = await fetch('/doctor-qr/raw?t=' + Date.now());
+        const data = await res.json();
+        
+        if (data.connected) {
+          document.getElementById('mainCard').style.display = 'none';
+          document.getElementById('successCard').style.display = 'block';
+          return;
+        }
+
+        if (data.qr && data.qr !== lastQr) {
+          lastQr = data.qr;
+          const container = document.getElementById('qrcode');
+          container.innerHTML = '';
+          qrcodeObj = new QRCode(container, {
+            text: data.qr,
+            width: 260,
+            height: 260,
+            colorDark: "#000000",
+            colorLight: "#ffffff",
+            correctLevel: QRCode.CorrectLevel.L
+          });
+          document.getElementById('statusText').innerText = 'Актуальный код • обновлен в ' + new Date().toLocaleTimeString();
+        }
+      } catch (err) {
+        document.getElementById('statusText').innerText = 'Ожидание сокета...';
+      }
+      setTimeout(poll, 1500);
+    }
+    poll();
+  </script>
+</body>
+</html>`);
+  });
+
   coreHttpServer.register('GET', '/health', (ctx) => {
     sendJson(ctx.res, 200, { status: 'ok', channel: config.channel, env: config.appEnv });
   });
@@ -162,31 +292,23 @@ export function createAdminServer(deps: AdminServerDeps): AdminServer {
     }
   });
 
-  // ── POST /webhook/instagram & /api/channels/instagram/inbound ────────────
+  // ── POST /webhook/instagram[/:token] — вебхук respond.io (Instagram Direct) ──
+  // respond.io отключает вебхук после 30 ошибок за 30 минут и ждёт 200 не дольше 5 с: отвечаем
+  // сразу, а подлинность сообщения адаптер дополнительно сверяет через API (channels/instagram.ts).
   const handleInstagramWebhook = async (ctx: RouteContext) => {
+    const secret = config.instagram?.webhookSecret;
+    if (secret && !safeEqual(ctx.params['token'] ?? '', secret)) {
+      log.warn('вебхук instagram (respond.io): неверный секрет в пути');
+      sendJson(ctx.res, 403, { error: 'forbidden' });
+      return;
+    }
+
     let payload: any;
     try {
       payload = ctx.body.length > 0 ? JSON.parse(ctx.body.toString('utf8')) : {};
     } catch {
       sendJson(ctx.res, 400, { error: 'invalid_json' });
       return;
-    }
-
-    const inroSecret = process.env.INRO_WEBHOOK_SECRET;
-    if (inroSecret) {
-      const validSignature = verifyInroSignature(
-        ctx.body,
-        headerValue(ctx.req.headers, 'x-inro-timestamp'),
-        headerValue(ctx.req.headers, 'x-inro-signature'),
-        inroSecret,
-      );
-      if (!validSignature) {
-        log.warn('вебхук instagram (Inrō): неверная подпись', {
-          hasSignature: Boolean(headerValue(ctx.req.headers, 'x-inro-signature')),
-        });
-        sendJson(ctx.res, 403, { error: 'invalid_signature' });
-        return;
-      }
     }
 
     sendJson(ctx.res, 200, { received: true });
@@ -203,7 +325,47 @@ export function createAdminServer(deps: AdminServerDeps): AdminServer {
   };
 
   coreHttpServer.register('POST', '/webhook/instagram', handleInstagramWebhook);
-  coreHttpServer.register('POST', '/api/channels/instagram/inbound', handleInstagramWebhook);
+  coreHttpServer.register('POST', '/webhook/instagram/:token', handleInstagramWebhook);
+
+  // ── POST /webhooks/uchat[/:token] — вебхук UChat (Instagram Direct External Request) ──
+  const handleUChatWebhook = async (ctx: RouteContext) => {
+    const secret = config.instagram?.uchat?.webhookSecret;
+    if (secret) {
+      const provided =
+        headerValue(ctx.req.headers, 'x-webhook-secret') ??
+        headerValue(ctx.req.headers, 'authorization')?.replace(/^Bearer\s+/i, '') ??
+        ctx.params['token'] ??
+        '';
+      if (!safeEqual(provided, secret)) {
+        log.warn('вебхук uchat: неверный секрет');
+        sendJson(ctx.res, 403, { error: 'forbidden' });
+        return;
+      }
+    }
+
+    let payload: any;
+    try {
+      payload = ctx.body.length > 0 ? JSON.parse(ctx.body.toString('utf8')) : {};
+    } catch {
+      sendJson(ctx.res, 400, { error: 'invalid_json' });
+      return;
+    }
+
+    sendJson(ctx.res, 200, { ok: true, received: true });
+
+    const inbound = getUChatInboundHandler();
+    if (inbound) {
+      const task = Promise.resolve(inbound(payload)).catch((error: unknown) =>
+        log.error('ошибка обработки uchat вебхука', { error }),
+      );
+      coreHttpServer.track(task);
+    } else {
+      log.warn('вебхук uchat получен, но обработчик не зарегистрирован');
+    }
+  };
+
+  coreHttpServer.register('POST', '/webhooks/uchat', handleUChatWebhook);
+  coreHttpServer.register('POST', '/webhooks/uchat/:token', handleUChatWebhook);
 
   // ── GET /admin/conversations/:id/bot — текущее состояние bot_enabled ─────
   coreHttpServer.register('GET', '/admin/conversations/:id/bot', async (ctx) => {
@@ -411,8 +573,9 @@ export function createAdminServer(deps: AdminServerDeps): AdminServer {
       sendJson(ctx.res, 404, { error: 'conversation_not_found' });
       return;
     }
-    // Доставить можно только через активный адаптер процесса (один канал на процесс).
-    if (client.channel !== config.channel) {
+    // Доставить можно через основной канал процесса ИЛИ через Instagram при включённом композитном адаптере.
+    const canDeliverInstagram = client.channel === 'instagram' && Boolean(config.instagram?.enabled);
+    if (client.channel !== config.channel && !canDeliverInstagram) {
       log.warn('канал диалога не активен — доставка невозможна', {
         conversationId,
         channel: client.channel,

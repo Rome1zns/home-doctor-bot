@@ -10,6 +10,7 @@ import makeWASocket, {
   DisconnectReason,
   downloadMediaMessage,
   fetchLatestBaileysVersion,
+  fetchLatestWaWebVersion,
   generateMessageIDV2,
   jidDecode,
   jidNormalizedUser,
@@ -731,13 +732,21 @@ export function createBaileysAdapter(
 
   async function connect(): Promise<void> {
     const { state, saveCreds } = await useMultiFileAuthState(config.baileys.sessionPath);
-    const { version } = await fetchLatestBaileysVersion();
+    const waWeb = await fetchLatestWaWebVersion({});
+    const { version, isLatest } = waWeb.isLatest
+      ? waWeb
+      : await fetchLatestBaileysVersion();
+    log.info('Версия WhatsApp Web для подключения', {
+      version,
+      source: waWeb.isLatest ? 'wa-web' : 'baileys-fallback',
+      isLatest,
+    });
 
     const socket = makeWASocket({
       version,
       auth: state,
       logger: waLogger,
-      browser: Browsers.macOS('Desktop'),
+      browser: Browsers.ubuntu('Chrome'),
       markOnlineOnConnect: true,
       syncFullHistory: false,
       fireInitQueries: false,
@@ -748,6 +757,110 @@ export function createBaileysAdapter(
       },
     });
     sock = socket;
+
+    // Обход бага Baileys #2810: при >100 offline-событий Baileys шлёт offline_batch count=100
+    // только один раз и не дозапрашивает остальные пачки. Без этого CB:ib,,offline не приходит,
+    // event-buffer остаётся заблокированным (isBuffering=true), и входящие сообщения не доходят до бота.
+    const OFFLINE_BATCH_IDLE_MS = 1_500;
+    const OFFLINE_BATCH_MAX = 40;
+    let offlinePending = false;
+    let offlineBatchCount = 0;
+    let offlineBatchTimer: ReturnType<typeof setTimeout> | null = null;
+    let bufferFlushGuardTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const clearOfflineTimers = (): void => {
+      if (offlineBatchTimer) {
+        clearTimeout(offlineBatchTimer);
+        offlineBatchTimer = null;
+      }
+      if (bufferFlushGuardTimer) {
+        clearTimeout(bufferFlushGuardTimer);
+        bufferFlushGuardTimer = null;
+      }
+    };
+
+    const scheduleBufferFlushGuard = (): void => {
+      if (bufferFlushGuardTimer) clearTimeout(bufferFlushGuardTimer);
+      bufferFlushGuardTimer = setTimeout(() => {
+        bufferFlushGuardTimer = null;
+        if (!offlinePending && !stopping && sock === socket && socket.ev.isBuffering()) {
+          log.warn('Event buffer остался активен после завершения offline-синхронизации — принудительный flush');
+          socket.ev.flush();
+        }
+      }, 2_000);
+    };
+
+    const scheduleNextOfflineBatch = (): void => {
+      if (offlineBatchTimer) clearTimeout(offlineBatchTimer);
+      if (!offlinePending || stopping || sock !== socket) return;
+      offlineBatchTimer = setTimeout(() => {
+        offlineBatchTimer = null;
+        if (!offlinePending || stopping || sock !== socket) return;
+        if (offlineBatchCount >= OFFLINE_BATCH_MAX) {
+          log.warn('Достигнут лимит дозапросов offline_batch', { offlineBatchCount });
+          offlinePending = false;
+          scheduleBufferFlushGuard();
+          return;
+        }
+        offlineBatchCount += 1;
+        log.info('Запрос следующей пачки offline_batch', { batch: offlineBatchCount });
+        void socket
+          .sendNode({
+            tag: 'ib',
+            attrs: {},
+            content: [{ tag: 'offline_batch', attrs: { count: '100' } }],
+          })
+          .then(() => {
+            if (offlinePending) scheduleNextOfflineBatch();
+          })
+          .catch((error: unknown) => {
+            log.warn('Ошибка отправки offline_batch', {
+              batch: offlineBatchCount,
+              error: error instanceof Error ? error.message : String(error),
+            });
+          });
+      }, OFFLINE_BATCH_IDLE_MS);
+    };
+
+    socket.ws.on(
+      'CB:ib,,offline_preview',
+      (node: { content?: Array<{ tag?: string; attrs?: Record<string, string> }> }) => {
+        const preview = Array.isArray(node.content)
+          ? node.content.find((c) => c.tag === 'offline_preview')
+          : undefined;
+        const total = Number(preview?.attrs?.count ?? 0);
+        offlinePending = true;
+        offlineBatchCount = 1;
+        log.info('Получен offline_preview', {
+          total: Number.isFinite(total) ? total : preview?.attrs?.count,
+          messages: preview?.attrs?.message,
+          notifications: preview?.attrs?.notification,
+        });
+        scheduleNextOfflineBatch();
+      },
+    );
+
+    const onOfflineNode = (node: { attrs?: Record<string, string> }): void => {
+      if (offlinePending && node.attrs?.offline !== undefined) {
+        scheduleNextOfflineBatch();
+      } else if (!offlinePending && socket.ev.isBuffering()) {
+        scheduleBufferFlushGuard();
+      }
+    };
+    socket.ws.on('CB:message', onOfflineNode);
+    socket.ws.on('CB:notification', onOfflineNode);
+    socket.ws.on('CB:receipt', onOfflineNode);
+    socket.ws.on('CB:call', onOfflineNode);
+
+    socket.ws.on('CB:ib,,offline', () => {
+      offlinePending = false;
+      clearOfflineTimers();
+      log.info('Очередь offline завершена (CB:ib,,offline)', {
+        batches: offlineBatchCount,
+        buffering: socket.ev.isBuffering(),
+      });
+      scheduleBufferFlushGuard();
+    });
 
     socket.ev.on('creds.update', () => void saveCreds());
 
@@ -766,6 +879,10 @@ export function createBaileysAdapter(
       }
 
       if (connection === 'open') {
+        try {
+          writeFileSync('/tmp/wa_qr.txt', 'CONNECTED');
+        } catch {}
+
         reconnectAttempts = 0;
         log.info('Baileys подключён');
         // Ставим доступность «в сети»
@@ -793,6 +910,8 @@ export function createBaileysAdapter(
       }
 
       if (connection === 'close') {
+        offlinePending = false;
+        clearOfflineTimers();
         const statusCode = (
           lastDisconnect?.error as { output?: { statusCode?: number } } | undefined
         )?.output?.statusCode;

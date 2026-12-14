@@ -1,33 +1,24 @@
 // OWNER: PROMPT 2 (Каналы + Ingress + HTTP-сервер ядра).
 //
-// Внутренняя шина-мост: admin/server.ts принимает POST вебхука Inrō (Instagram Direct),
-// а channels/instagram.ts регистрирует здесь обработчик (нормализация + эмит в onMessage).
+// Внутренняя шина-мост: admin/server.ts принимает POST вебхука respond.io (Instagram Direct),
+// а channels/instagram.ts регистрирует здесь обработчик (сверка с API + нормализация + onMessage).
 
-export interface InroContact {
-  id: number;
-  username?: string;
-  name?: string;
-  [key: string]: unknown;
-}
+type NumericId = number | string;
 
-export interface InroMessage {
-  id: number | string;
-  content?: string;
-  message_type?: string;
-  received?: boolean;
-  received_at?: string;
-  [key: string]: unknown;
-}
-
-/**
- * Inrō шлёт вебхук конвертом {event, data:{contact, message}}; тестовые доставки из
- * их API приходят плоско, без обёртки — {contact, message}. Обрабатываем оба вида.
- */
+/** Вебхук respond.io (событие message.received и прочие). Поля сверяются с API, а не берутся на веру. */
 export interface InstagramInboundPayload {
-  event?: string;
-  data?: { contact?: InroContact; message?: InroMessage };
-  contact?: InroContact;
-  message?: InroMessage;
+  event_type?: string;
+  event_id?: string;
+  contact?: { id?: NumericId; [key: string]: unknown };
+  message?: {
+    messageId?: NumericId;
+    contactId?: NumericId;
+    channelId?: NumericId;
+    traffic?: string;
+    timestamp?: number;
+    [key: string]: unknown;
+  };
+  channel?: { id?: NumericId; source?: string; [key: string]: unknown };
   [key: string]: unknown;
 }
 

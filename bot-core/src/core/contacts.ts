@@ -40,9 +40,14 @@ export function resolveContactsReply(input: {
   if (text.length === 0) return null;
 
   const intent = classifyIntent(text, input.history);
-  // Только когда это контактный/адресный вопрос и при этом НЕТ товара/цены (mixed — агенту).
+  // Только когда это контактный/адресный вопрос и при этом НЕТ товара/цены/вопроса о компании (mixed — агенту).
   if (!intent.requiresContacts) return null;
-  if (intent.asksProduct || intent.requiresAvailability) return null;
+  if (intent.asksProduct || intent.requiresAvailability || intent.asksCompany) return null;
+  // Вопросы о круглосуточном режиме / ночном визите отдаём агенту, чтобы чётко развести
+  // круглосуточную работу чат-бота (24/7) и график самой аптеки (09:00–19:00, не круглосуточно).
+  if (/круглосуточ|24\s*\/\s*7|ноч[ью]|сейчас\s+открыт|тәулік|түнде|қазір\s+ашық/iu.test(text)) {
+    return null;
+  }
 
   return buildContactsReply(input.language, input.config);
 }

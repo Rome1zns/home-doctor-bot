@@ -57,9 +57,9 @@ const PRICE_QUERY_RE =
 const TECH_QUERY_RE =
   /характерист|точност|памят|манжет|функц|режим|компрессор|отлича|сравн|гарант|измер|автомат|полуавтомат|afib|адаптер/iu;
 const CONTACT_QUERY_RE =
-  /адрес|телефон|номер|whats?app|ватсап|график|режим\s+работ|работаете|до\s+скольки|где\s+(?:вы|ваш|наход)|как\s+найти|связаться|филиал|аптек|магазин\s+(?:где|наход)|находит|улиц[аы]|мекенжай|жұмыс|телефон/iu;
+  /адрес|телефон|номер|whats?app|ватсап|график|режим\s+работ|работаете|до\s+скольки|где\s+(?:вы|ваш\p{L}*|наход\p{L}*|аптек\p{L}*|магазин\p{L}*)|как\s+найти|связаться|филиал|(?:аптек|магазин)\p{L}*\s+(?:где|наход|адрес|как\s+найти)|находитесь|улиц[аы]|мекенжай|жұмыс/iu;
 const COMPANY_QUERY_RE =
-  /расскаж|компани|о\s+вас|кто\s+вы|домашний\s+доктор|магазин|сеть|центр|сервис|доставка|обмен|гаранти|ассортимент/iu;
+  /расскаж|компани|о\s+вас|кто\s+вы|домашний\s+доктор|магазин|сеть|центр|сервис|доставка|обмен|гаранти|ассортимент|преимуществ|плюс[ыа]?|чем\s+(?:вы\s+)?лучше|в\s+ч[её]м\s+(?:ваше\s+)?(?:преимуществ|разниц|отличи|плюс)|почему\s+(?:вы|у\s+вас|выбрать)|отличаетесь|отличие/iu;
 // Информационный/образовательный вопрос о ТОВАРЕ (ru+kk): «что такое X», «для чего», «зачем»,
 // «как работает/пользоваться», «чем отличаются», «расскажи/объясни», kk «деген не / не үшін /
 // қалай / қандай». В паре с упоминанием товара (asksProduct) делает вопрос knowledge-вопросом:
@@ -634,12 +634,13 @@ export function safeFallback(language: Language): string {
 export function sanitizeClientReply(text: string | null | undefined, language: Language = 'ru'): string {
   if (!text || text.trim().length === 0) return '';
 
-  const hasMultipleLines = text.includes('\n');
-  const priceMatches = text.match(PRICE_RE) ?? [];
+  const normalized = enforceKazakhOnlyGreeting(text);
+  const hasMultipleLines = normalized.includes('\n');
+  const priceMatches = normalized.match(PRICE_RE) ?? [];
   const isListOrMultiPrice = hasMultipleLines || priceMatches.length > 1;
 
   if (isListOrMultiPrice) {
-    const sanitized = sanitizeToolText(text)
+    const sanitized = sanitizeToolText(normalized)
       .replace(REFERENCES_TAIL_RE, '')
       .replace(DOCX_RE, '')
       .replace(MARKDOWN_HEADING_RE, '')
@@ -655,7 +656,7 @@ export function sanitizeClientReply(text: string | null | undefined, language: L
     return limitSentences(sanitized, 30, language);
   }
 
-  const sanitized = sanitizeToolText(text)
+  const sanitized = sanitizeToolText(normalized)
     .replace(REFERENCES_TAIL_RE, '')
     .replace(DOCX_RE, '')
     .replace(MARKDOWN_HEADING_RE, '')
@@ -711,6 +712,37 @@ export function replaceUnderageTerms(text: string): string {
     const replacement = UNDERAGE_FORMS.get(match.toLowerCase()) ?? 'до 18 лет';
     return startsUppercase(match) ? capitalizeFirst(replacement) : replacement;
   });
+}
+
+// Строгий запрет на альтернативные казахские приветствия: в казахском диалоге допустимо ТОЛЬКО
+// «Қайырлы күн». Запрещены «Сәлеметсіз бе», «Сәлем», «Қайырлы таң/кеш/түн», «Ассалаумағалейкум»,
+// «Саламатсыз ба», «Армысыз» и их транслитерированные варианты.
+const FORBIDDEN_KZ_GREETING_ALT =
+  '(?:с[әа]леметс[іи]з(?:дер)?\\s*(?:бе|ба|ме|ма)|с[әа]ламатсыз(?:дар)?\\s*(?:ба|бе|ма|ме)|[қк]айырлы\\s+(?:та[ңн]|кеш|т[үу]н)|ассалаума[ғг]алейкум|ассаламу\\s*алейкум|ассаламалейкум|ассалам\\s*алейкум|с[аә]л[ае]м\\s+алейкум|с[әа]лем|армысыз(?:дар)?)';
+const FORBIDDEN_KZ_GREETING_DETECT_RE = new RegExp(
+  `(?<![\\p{L}])${FORBIDDEN_KZ_GREETING_ALT}(?![\\p{L}])`,
+  'iu',
+);
+const FORBIDDEN_KZ_GREETING_REPLACE_RE = new RegExp(
+  `(?<![\\p{L}])${FORBIDDEN_KZ_GREETING_ALT}(?![\\p{L}])`,
+  'giu',
+);
+
+export function usesForbiddenKzGreeting(text: string | null | undefined): boolean {
+  return FORBIDDEN_KZ_GREETING_DETECT_RE.test(text ?? '');
+}
+
+/**
+ * Заменяет любое запрещённое казахское приветствие («Сәлеметсіз бе», «Сәлем», «Қайырлы таң»,
+ * «Қайырлы кеш», «Ассалаумағалейкум» и др.) на каноническое «Қайырлы күн» с сохранением регистра
+ * первой буквы и удалением случайного повтора.
+ */
+export function enforceKazakhOnlyGreeting(text: string): string {
+  if (!FORBIDDEN_KZ_GREETING_DETECT_RE.test(text)) return text;
+  const replaced = text.replace(FORBIDDEN_KZ_GREETING_REPLACE_RE, (match) =>
+    startsUppercase(match) ? 'Қайырлы күн' : 'қайырлы күн',
+  );
+  return replaced.replace(/([қк]айырлы\s+күн)[!.,:\s]+қайырлы\s+күн(?![\p{L}])/giu, '$1');
 }
 
 /**

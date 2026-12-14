@@ -24,6 +24,23 @@ const OPENAI_TIMEOUT_MS = 30_000;
 const OPENAI_MAX_RETRIES = 2;
 
 /**
+ * Обёртка над chat.completions.create для OpenRouter: отключает reasoning по умолчанию
+ * (`reasoning: { effort: 'none' }`), чтобы thinking-модели (например, Qwen 3.7) не сжигали
+ * бюджет `max_completion_tokens` в рассуждениях и не возвращали пустой `content`.
+ */
+export function createOpenRouterChatCompletions(
+  completions: LlmClient['chat']['completions'],
+): LlmClient['chat']['completions'] {
+  return {
+    create: (params) => {
+      const record = params as unknown as Record<string, unknown>;
+      const body = 'reasoning' in record ? record : { ...record, reasoning: { effort: 'none' } };
+      return completions.create(body as unknown as OpenAI.ChatCompletionCreateParamsNonStreaming);
+    },
+  };
+}
+
+/**
  * Получить общий LLM-клиент (ленивый синглтон). Провайдер chat-вызовов выбирает
  * config.llm.provider; эмбеддинги/Whisper всегда обслуживает OpenAI.
  */
@@ -66,7 +83,17 @@ export function createOpenAIClient(config: AppConfig): LlmClient {
         ConstructorParameters<typeof OpenAI>[0]
       >['fetch'],
     });
-    cached = openrouterClient;
+    cached = {
+      baseURL: openrouterClient.baseURL,
+      chat: {
+        completions: createOpenRouterChatCompletions({
+          create: (params) => openrouterClient.chat.completions.create(params),
+        }),
+      },
+      embeddings: {
+        create: (params) => openrouterClient.embeddings.create(params),
+      },
+    };
     return cached;
   }
 

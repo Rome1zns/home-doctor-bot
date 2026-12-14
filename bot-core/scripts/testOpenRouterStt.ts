@@ -5,7 +5,7 @@ import { execSync } from 'node:child_process';
 
 async function main() {
   const logger = createLogger({ level: 'info' });
-  const apiKey = process.env.OPENROUTER_API_KEY || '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';
+  const apiKey = process.env.OPENROUTER_API_KEY || '';
 
   const stt = createOpenRouterSpeechService({
     apiKey,

@@ -1,0 +1,4 @@
+fastmcp>=4.2,<5
+httpx>=0.28,<1
+pydantic>=2.7,<3
+python-dotenv>=1.0,<2

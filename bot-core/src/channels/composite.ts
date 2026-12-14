@@ -1,6 +1,6 @@
 // OWNER: PROMPT 2 (Каналы + Ingress + HTTP-сервер ядра).
 //
-// CompositeChannelAdapter — объединяет WhatsApp (Baileys) и Instagram Direct (Inrō)
+// CompositeChannelAdapter — объединяет WhatsApp (Baileys) и Instagram Direct (respond.io)
 // в один ChannelAdapter для одновременного параллельного обслуживания клиентов в обоих каналах.
 
 import type { Logger } from '../config/logger.js';
@@ -85,7 +85,7 @@ export function createCompositeAdapter(deps: CompositeAdapterDeps): ChannelAdapt
         return;
       }
 
-      // Все остальные числовые ID (ID контакта Inrō) -> в Instagram
+      // Все остальные числовые ID (ID контакта respond.io) -> в Instagram
       log.info('Маршрутизация исходящего сообщения в Instagram Direct', { to });
       await deps.instagram.sendText(to, text);
     },
@@ -137,6 +137,14 @@ export function createCompositeAdapter(deps: CompositeAdapterDeps): ChannelAdapt
   if ('onManagerMessage' in deps.baileys) {
     (adapter as any).onManagerMessage = (deps.baileys as any).onManagerMessage.bind(deps.baileys);
   }
+
+  // Проброс getContactInfo: WhatsApp → Baileys, Instagram → UChat/Instagram adapter
+  (adapter as any).getContactInfo = (jid: string) => {
+    if (isWhatsAppDestination(jid)) {
+      return (deps.baileys as any).getContactInfo?.(jid);
+    }
+    return (deps.instagram as any).getContactInfo?.(jid);
+  };
 
   return adapter;
 }

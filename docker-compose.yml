@@ -17,13 +17,13 @@ services:
       - INPUT_DIR=/app/data/inputs
       - PROMPTS_DIR=/app/data/prompts
       - LLM_BINDING=openai
-      - LLM_MODEL=qwen/qwen3.8-flash
-      - LLM_BINDING_API_KEY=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
+      - LLM_MODEL=${LLM_MODEL:-qwen/qwen3.7-flash}
+      - LLM_BINDING_API_KEY=${OPENROUTER_API_KEY}
       - LLM_BINDING_HOST=https://openrouter.ai/api/v1
       - EMBEDDING_BINDING=openai
       - EMBEDDING_MODEL=text-embedding-3-large
       - EMBEDDING_DIM=3072
-      - EMBEDDING_BINDING_API_KEY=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
+      - EMBEDDING_BINDING_API_KEY=${OPENROUTER_API_KEY}
       - EMBEDDING_BINDING_HOST=https://openrouter.ai/api/v1
       - LIGHTRAG_KV_STORAGE=JsonKVStorage
       - LIGHTRAG_VECTOR_STORAGE=NanoVectorDBStorage
@@ -50,8 +50,8 @@ services:
       - ./proxy:/app
     environment:
       - PORT=4000
-      - OPENROUTER_API_KEY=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
-      - OPENROUTER_MODEL=qwen/qwen3.8-flash
+      - OPENROUTER_API_KEY=${OPENROUTER_API_KEY}
+      - OPENROUTER_MODEL=${OPENROUTER_MODEL:-qwen/qwen3.7-plus}
     networks:
       - home_doctor_network
 

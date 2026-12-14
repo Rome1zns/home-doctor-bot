@@ -103,6 +103,26 @@ describe('resolveContactsReply — НЕ перехватывает (отдаёт
       resolveContactsReply({ userMessage: 'Здравствуйте', history: [], language: 'ru' }),
     ).toBeNull();
   });
+
+  it('«В чём ваше преимущество от других аптек?» → null (не перехватывает, отдаёт агенту)', () => {
+    expect(
+      resolveContactsReply({
+        userMessage: 'В чём ваше преимущество от других аптек?',
+        history: [],
+        language: 'ru',
+      }),
+    ).toBeNull();
+  });
+
+  it('«Чем вы отличаетесь от других аптек?» → null (отдаёт агенту)', () => {
+    expect(
+      resolveContactsReply({
+        userMessage: 'Чем вы отличаетесь от других аптек?',
+        history: [],
+        language: 'ru',
+      }),
+    ).toBeNull();
+  });
 });
 
 describe('buildContactsReply — источник правды и язык', () => {

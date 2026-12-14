@@ -4,13 +4,15 @@ import http from 'node:http';
 
 const PORT = parseInt(process.env.PORT || '4000', 10);
 const OPENROUTER_API_KEY = process.env.OPENROUTER_API_KEY || '';
-const OPENROUTER_MODEL = process.env.OPENROUTER_MODEL || 'qwen/qwen3.7-flash';
-const MODEL_CHAIN = [
+const OPENROUTER_MODEL = process.env.OPENROUTER_MODEL || 'qwen/qwen3.7-plus';
+const DEFAULT_CHAIN = [
+  OPENROUTER_MODEL,
   'qwen/qwen3.7-flash',
   'qwen/qwen3.6-flash',
-  'qwen/qwen3.5-flash-02-23',
-  'qwen/qwen3.8-flash',
 ];
+const MODEL_CHAIN = process.env.MODEL_CHAIN
+  ? process.env.MODEL_CHAIN.split(',').map((s) => s.trim()).filter(Boolean)
+  : DEFAULT_CHAIN;
 const OPENROUTER_URL = process.env.OPENROUTER_URL || 'https://openrouter.ai/api/v1/chat/completions';
 const REQUEST_TIMEOUT_MS = parseInt(process.env.REQUEST_TIMEOUT_MS || '45000', 10);
 
@@ -316,8 +318,9 @@ async function handleGenerateContent(req, res, urlPath) {
         headers: {
           Authorization: `Bearer ${OPENROUTER_API_KEY}`,
           'Content-Type': 'application/json',
-          'HTTP-Referer': 'https://domashniy-doktor.kz',
-          'X-Title': 'Domashniy Doctor Gemini Proxy',
+          'HTTP-Referer': 'https://domashniy-doktor.kz/',
+          'X-Title': 'WhatsApp AI Engine',
+          'X-OpenRouter-Title': 'WhatsApp AI Engine',
         },
         body: JSON.stringify(reqPayload),
         signal: controller.signal,
@@ -430,7 +433,7 @@ const server = http.createServer(async (req, res) => {
     res.end(
       JSON.stringify({
         status: 'ok',
-        service: 'doctor-gemini-proxy',
+        service: 'gemini-proxy',
         targetModel: OPENROUTER_MODEL,
         requestsProcessed: requestCounter,
         uptimeSeconds: Math.floor(process.uptime()),
@@ -449,7 +452,7 @@ const server = http.createServer(async (req, res) => {
 });
 
 server.listen(PORT, '0.0.0.0', () => {
-  console.log(`[proxy] Doctor Gemini Proxy listening on http://0.0.0.0:${PORT}`);
+  console.log(`[proxy] Gemini Proxy listening on http://0.0.0.0:${PORT}`);
 });
 
 process.on('SIGTERM', () => {

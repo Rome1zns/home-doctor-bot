@@ -11,6 +11,7 @@ import {
   createPromptBuilder,
   deflectsToHuman,
   hasDeclinedBrand,
+  LANGUAGE_AND_SCRIPT_LOCK,
   mentionsManagerToClient,
   mixesLanguages,
   offersClientCall,
@@ -234,5 +235,21 @@ describe('раздел 6 — цена из инструмента (фича 2026
     const prompt = build({ language: 'ru' });
     expect(prompt).toContain('ТОЛЬКО ДВА СЛУЧАЯ');
     expect(prompt).toMatch(/СПРОШУ И ВЕРНУСЬ|«спрошу и вернусь»/i);
+  });
+});
+
+describe('CORE_PROMPT — XML-директива <language_and_script_lock>', () => {
+  it('содержит точный блок <language_and_script_lock priority="CRITICAL"> до динамического контекста', () => {
+    for (const language of ['ru', 'kz'] as const) {
+      const prompt = build({ language });
+      expect(prompt).toContain(LANGUAGE_AND_SCRIPT_LOCK);
+      expect(prompt).toContain('<language_and_script_lock priority="CRITICAL">');
+      expect(prompt).toContain('</language_and_script_lock>');
+      expect(prompt).toContain('(`。`, `，`, `【】`)');
+      const lockEnd = prompt.indexOf('</language_and_script_lock>');
+      const ctxStart = prompt.indexOf('=== КОНТЕКСТ ТЕКУЩЕГО ДИАЛОГА ===');
+      expect(lockEnd).toBeGreaterThan(-1);
+      expect(ctxStart).toBeGreaterThan(lockEnd);
+    }
   });
 });

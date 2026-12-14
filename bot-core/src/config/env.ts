@@ -95,6 +95,26 @@ export interface AppConfig {
     metaVerifyToken: string | null;
   };
 
+  /**
+   * Instagram Direct: respond.io или UChat (переключается через MESSAGING_PROVIDER=respond|uchat).
+   * Без токена/канала адаптер не стартует, но WhatsApp в том же процессе продолжает работать.
+   */
+  instagram: {
+    enabled: boolean;
+    provider: 'respond' | 'uchat';
+    apiToken: string | null;
+    channelId: number | null;
+    /** Секрет в пути вебхука: /webhook/instagram/<secret>. null — путь без секрета. */
+    webhookSecret: string | null;
+    /** Период опроса API на новые входящие (для тарифов без вебхуков), мс. 0 — опрос выключен. */
+    pollIntervalMs: number;
+    uchat: {
+      apiToken: string | null;
+      baseUrl: string;
+      webhookSecret: string | null;
+    };
+  };
+
   manager: {
     /** WhatsApp-контакт менеджера для уведомлений об эскалации (TZ §11). */
     whatsapp: string | null;
@@ -255,6 +275,16 @@ const rawEnvSchema = z.object({
   META_APP_SECRET: z.string().default(''),
   META_VERIFY_TOKEN: z.string().default(''),
 
+  INSTAGRAM_ENABLED: boolFromEnv(true),
+  MESSAGING_PROVIDER: z.enum(['respond', 'uchat']).default('respond'),
+  RESPOND_IO_API_TOKEN: z.string().default(''),
+  RESPOND_IO_CHANNEL_ID: z.string().default(''),
+  RESPOND_IO_WEBHOOK_SECRET: z.string().default(''),
+  RESPOND_IO_POLL_INTERVAL_MS: z.coerce.number().int().min(0).default(5000),
+  UCHAT_API_TOKEN: z.string().default(''),
+  UCHAT_BASE_URL: z.string().url().default('https://www.uchat.com.au/api'),
+  UCHAT_WEBHOOK_SECRET: z.string().default(''),
+
   MANAGER_WHATSAPP: z.string().default(''),
   MANAGER_TIMEZONE: z.string().min(1).default('Asia/Almaty'),
   MANAGER_WORK_START_HOUR: z.coerce.number().int().min(0).max(23).default(9),
@@ -377,6 +407,21 @@ function toConfig(env: RawEnv): AppConfig {
       phoneNumberId: emptyToNull(env.WHATSAPP_PHONE_NUMBER_ID),
       metaAppSecret: emptyToNull(env.META_APP_SECRET),
       metaVerifyToken: emptyToNull(env.META_VERIFY_TOKEN),
+    },
+    instagram: {
+      enabled: env.INSTAGRAM_ENABLED,
+      provider: env.MESSAGING_PROVIDER,
+      apiToken: emptyToNull(env.RESPOND_IO_API_TOKEN),
+      channelId: /^\d+$/.test(env.RESPOND_IO_CHANNEL_ID.trim())
+        ? Number(env.RESPOND_IO_CHANNEL_ID.trim())
+        : null,
+      webhookSecret: emptyToNull(env.RESPOND_IO_WEBHOOK_SECRET),
+      pollIntervalMs: env.RESPOND_IO_POLL_INTERVAL_MS,
+      uchat: {
+        apiToken: emptyToNull(env.UCHAT_API_TOKEN),
+        baseUrl: env.UCHAT_BASE_URL.replace(/\/+$/, ''),
+        webhookSecret: emptyToNull(env.UCHAT_WEBHOOK_SECRET),
+      },
     },
     manager: {
       whatsapp: emptyToNull(env.MANAGER_WHATSAPP),

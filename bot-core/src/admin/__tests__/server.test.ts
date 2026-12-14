@@ -16,12 +16,14 @@ import type {
 import { createAdminServer } from '../server.js';
 import { coreHttpServer } from '../coreHttpServer.js';
 import { setCloudInboundHandler } from '../../channels/cloudWebhookBus.js';
+import { setUChatInboundHandler } from '../../channels/uchatWebhookBus.js';
 
 const PORT = 38421;
 const BASE = `http://127.0.0.1:${PORT}`;
 const ADMIN_KEY = 'secret-admin-key';
 const VERIFY_TOKEN = 'meta-verify-token';
 const APP_SECRET = 'meta-app-secret';
+const UCHAT_WEBHOOK_SECRET = 'uchat-webhook-secret';
 
 // conversation_id — UUID-колонка в БД; роуты валидируют формат до запроса. Валидные UUID для тестов.
 const CV_1 = '11111111-1111-4111-8111-111111111111';
@@ -53,6 +55,19 @@ function makeConfig(): AppConfig {
       metaAppSecret: APP_SECRET,
       token: null,
       phoneNumberId: null,
+    },
+    instagram: {
+      enabled: true,
+      provider: 'uchat',
+      apiToken: null,
+      channelId: null,
+      webhookSecret: null,
+      pollIntervalMs: 0,
+      uchat: {
+        apiToken: 'uchat-token',
+        baseUrl: 'https://www.uchat.com.au/api',
+        webhookSecret: UCHAT_WEBHOOK_SECRET,
+      },
     },
   } as unknown as AppConfig;
 }
@@ -414,6 +429,43 @@ describe('AdminServer — /close и /reply (CRM)', () => {
     });
     expect(res.status).toBe(500);
     expect(memoryAppend).not.toHaveBeenCalled();
+  });
+});
+
+describe('AdminServer — POST /webhooks/uchat', () => {
+  it('без секрета X-Webhook-Secret → 403', async () => {
+    const res = await fetch(`${BASE}/webhooks/uchat`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ user_ns: 'f1u1', last_input_text: 'hi' }),
+    });
+    expect(res.status).toBe(403);
+  });
+
+  it('невалидный JSON при валидном секрете → 400', async () => {
+    const res = await fetch(`${BASE}/webhooks/uchat`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-webhook-secret': UCHAT_WEBHOOK_SECRET },
+      body: '{bad',
+    });
+    expect(res.status).toBe(400);
+  });
+
+  it('валидный секрет + JSON → 200 и вызов UChat inbound handler', async () => {
+    const received: unknown[] = [];
+    setUChatInboundHandler((payload) => {
+      received.push(payload);
+    });
+    const res = await fetch(`${BASE}/webhooks/uchat`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-webhook-secret': UCHAT_WEBHOOK_SECRET },
+      body: JSON.stringify({ user_ns: 'f1u2', last_input_text: 'Здравствуйте' }),
+    });
+    expect(res.status).toBe(200);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(received).toHaveLength(1);
+    expect(received[0]).toMatchObject({ user_ns: 'f1u2', last_input_text: 'Здравствуйте' });
+    setUChatInboundHandler(null);
   });
 });
 

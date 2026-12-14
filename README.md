@@ -6,7 +6,7 @@
 
 ## 🚀 Ключевые возможности
 
-- **Мульти-канальность**: Одновременная параллельная работа в **WhatsApp** (через `@whiskeysockets/baileys`) и **Instagram Direct** (через Manychat API).
+- **Мульти-канальность**: Одновременная параллельная работа в **WhatsApp** (через `@whiskeysockets/baileys`) и **Instagram Direct** (через respond.io: вебхук `message.received` + Developer API v2).
 - **Поддержка аудио и текста**:
   - Быстрое переключение формата общения (`/1` — Текст, `/2` — Голосовые, `/3` — Меню).
   - Распознавание голосовых сообщений (STT) клиентов.
@@ -28,7 +28,7 @@
 │  ┌──────────────────────────────────────────────────┐  │
 │  │ home_doctor_bot_app (Node.js 22 Alpine, TS)      │  │
 │  │ - WhatsApp: Baileys WebSocket (multi-device)     │  │
-│  │ - Instagram: Manychat Ingress & Egress API       │  │
+│  │ - Instagram: respond.io (вебхук + API v2)        │  │
 │  │ - Media: Эндпоинт раздачи аудио для Instagram    │  │
 │  └───────────────┬───────────────────┬──────────────┘  │
 │                  │                   │                 │
