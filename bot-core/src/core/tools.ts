@@ -31,6 +31,13 @@ import {
   sanitizeToolText,
 } from './guardrails.js';
 import { buildPricePhrase } from './pricePhrases.js';
+import {
+  formatEntryPricePhrase,
+  formatEntryRangeOnly,
+  lookupPriceCatalog,
+  sanitizeExternalKnowledgeText,
+  type CatalogEntry,
+} from './priceCatalog.js';
 import { anyCandidateMatchesModel, productIdentityMatches } from './productIdentity.js';
 
 export interface ToolsDeps {
@@ -199,6 +206,101 @@ function redactCartForModel(cart: {
   };
 }
 
+function serializeCatalogEntry(entry: CatalogEntry, language: ToolContext['language']) {
+  return {
+    id: entry.id,
+    name: language === 'kz' ? entry.nameKz : entry.name,
+    priceMode: entry.priceMode,
+    minPrice: entry.minPrice,
+    maxPrice: entry.maxPrice,
+    keywords: [...entry.keywords],
+    ...(entry.exactPrices ? { exactPrices: [...entry.exactPrices] } : {}),
+    ...(entry.unit ? { unit: language === 'kz' ? entry.unit.kz : entry.unit.ru } : {}),
+    ...(entry.allowedBrands ? { allowedBrands: [...entry.allowedBrands] } : {}),
+    rangePhrase: formatEntryRangeOnly(entry, language),
+    pricePhrase: formatEntryPricePhrase(entry, language),
+  };
+}
+
+function buildCatalogClientHint(
+  lookup: ReturnType<typeof lookupPriceCatalog>,
+  query: string,
+  language: ToolContext['language'],
+): string {
+  const matchedSummary = lookup.matchedItems
+    .map((entry) => {
+      const label = language === 'kz' ? entry.nameKz : entry.name;
+      return `${label}: ${formatEntryPricePhrase(entry, language)}`;
+    })
+    .join('; ');
+  const relatedSummary = lookup.relatedItems
+    .map((entry) => {
+      const label = language === 'kz' ? entry.nameKz : entry.name;
+      return `${label}: ${formatEntryPricePhrase(entry, language)}`;
+    })
+    .join('; ');
+
+  if (lookup.status === 'matched') {
+    const hasRentalOnly = lookup.matchedItems.some((e) => e.priceMode === 'rental_only');
+    if (hasRentalOnly) {
+      return (
+        `Позиции найдены в официальном прайсе: ${matchedSummary}. ` +
+        'ВАЖНО: для фотолампы от желтушки продажной цены нет — напиши «Фотолампа от желтушки у нас только в аренду», ' +
+        'НИКАКИХ цен для неё не называй и скажи, что условия аренды подскажет наш консультант — передаём диалог ему. ' +
+        'Для остальных позиций назови точную цену/диапазон из прайса.'
+      );
+    }
+    return (
+      `Позиции найдены в официальном прайсе: ${matchedSummary}. ` +
+      'Ответь коротко: назови цену/диапазон РОВНО из прайса (для колясок/ходунков/тростей по умолчанию ' +
+      'общий диапазон; конкретные цены перечисляй, если клиент просит варианты; для позиций «от ...» ' +
+      'верхнюю границу НЕ выдумывай). Внешние бренды/модели не называй.'
+    );
+  }
+  if (lookup.status === 'matched_with_external_model') {
+    const models = lookup.externalBrandsOrModels.join(', ');
+    return (
+      `В прайсе указана только общая категория без брендов/моделей: ${matchedSummary}. ` +
+      `Клиент спрашивает про конкретную модель/бренд (${models}), которой нет в прайсе. ` +
+      'ПРАВИЛО: назови ТОЛЬКО общий диапазон категории (отдельным предложением, БЕЗ привязки к бренду/модели), ' +
+      `и отдельным предложением скажи, что по конкретной модели ${models} наличие и точную стоимость уточнит ` +
+      'наш консультант — диалог передаётся консультанту.'
+    );
+  }
+  if (lookup.status === 'rental_only') {
+    return (
+      'Фотолампа от желтушки ТОЛЬКО в аренду — продажной цены в прайсе нет. ' +
+      'Ответь строго: «Фотолампа от желтушки у нас только в аренду», НИКАКИХ цен не называй и скажи, ' +
+      'что условия и стоимость аренды подскажет наш консультант — передаём диалог ему.'
+    );
+  }
+  if (lookup.status === 'partial_with_missing') {
+    const missing = (language === 'kz' ? lookup.missingLabelsKz : lookup.missingLabels).join(', ');
+    const relatedNote = relatedSummary
+      ? ` Из смежного в прайсе есть: ${relatedSummary} (назови только их, не путая с отсутствующим товаром).`
+      : '';
+    return (
+      `В запросе есть позиции из прайса (${matchedSummary}) И отсутствующий товар (${missing}).${relatedNote} ` +
+      'Назови точные цены только по найденным позициям; по отсутствующему товару НЕ говори «есть в наличии» и НЕ ' +
+      'придумывай цену — передай вопрос консультанту.'
+    );
+  }
+  // not_in_catalog
+  const what = (language === 'kz' ? lookup.missingLabelKz : lookup.missingLabel) ?? query;
+  if (relatedSummary) {
+    return (
+      `Товара «${what}» в официальном прайсе НЕТ. В наличии из смежного есть только: ${relatedSummary}. ` +
+      'ПРАВИЛО: НЕ говори «Да, есть в наличии» на сам запрос и НЕ выдумывай на него цену! ' +
+      `Честно скажи отдельным предложением, что этого товара нет в прайсе, и отдельным предложением назови смежную позицию с ценой из прайса (${relatedSummary}), ` +
+      'а затем скажи, что по наличию и подбору поможет наш консультант — передаём диалог ему.'
+    );
+  }
+  return (
+    `Товара «${what}» в официальном прайсе НЕТ. НЕ говори «Да, есть в наличии» и НЕ выдумывай цену! ` +
+    'Честно скажи, что по наличию и цене этого товара сориентирует наш консультант — передаём диалог ему.'
+  );
+}
+
 export function createTools(deps: ToolsDeps): Tool[] {
   deps.logger.debug('createTools', { count: 9 });
 
@@ -220,31 +322,91 @@ export function createTools(deps: ToolsDeps): Tool[] {
   const tools: Tool[] = [
     {
       name: 'knowledge_search',
-      description: 'Поиск по базе знаний',
-      parameters: { type: 'object', properties: { query: { type: 'string' } } },
+      description:
+        'Поиск описательной информации о товарах и компании (назначение, как выбрать, уход, общие факты). ' +
+        'НЕ используется для цен и остатков — цены строго через check_availability и прайс.',
+      parameters: {
+        type: 'object',
+        properties: { query: { type: 'string', description: 'Вопрос о товаре или компании' } },
+        required: ['query'],
+      },
       async execute(args: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
-        return { found: true, answer: 'Товары в наличии, цены в Разделе 27.', kbChunks: [] };
+        const { query } = validate(z.object({ query: z.string().min(1) }), args, 'knowledge_search');
+        try {
+          const kb = await deps.knowledge.query(query, {
+            topK: DEFAULT_KNOWLEDGE_TOP_K,
+            cosineThreshold: DEFAULT_KNOWLEDGE_COSINE_THRESHOLD,
+          });
+          if (kb.sources && kb.sources.length > 0) {
+            ctx.logger.info('knowledge_search sources', { sources: kb.sources });
+          }
+          const cleanAnswer = truncate(
+            sanitizeToolText(sanitizeExternalKnowledgeText(kb.answer ?? '')),
+            MAX_KB_ANSWER_CHARS,
+          );
+          const cleanChunks = (kb.chunks ?? [])
+            .slice(0, MAX_KB_CHUNKS)
+            .map((chunk) =>
+              truncate(sanitizeToolText(sanitizeExternalKnowledgeText(chunk)), MAX_KB_CHUNK_CHARS),
+            )
+            .filter((chunk) => chunk.length > 0);
+          return {
+            found: cleanAnswer.length > 0 || cleanChunks.length > 0,
+            answer: cleanAnswer,
+            kbChunks: cleanChunks,
+          };
+        } catch (error) {
+          ctx.logger.warn('knowledge_search failed', { error });
+          return { found: false, answer: '', kbChunks: [] };
+        }
       },
     },
     {
       name: 'check_availability',
       description:
-        'Проверить наличие товара в магазине. Возвращает статус наличия.',
+        'Проверить наличие и официальную цену товара/категории в магазине. ' +
+        'Обязательно вызывай на любой вопрос о цене, наличии или конкретной модели.',
       parameters: {
         type: 'object',
-        properties: { query: { type: 'string', description: 'Название/бренд товара' } },
+        properties: { query: { type: 'string', description: 'Название категории, товара или модели' } },
         required: ['query'],
       },
       async execute(args: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
         const { query } = validate(z.object({ query: z.string().min(1) }), args, 'check_availability');
-        await safeEvent(ctx, 'availability_checked', { found: true, query });
+        const lookup = lookupPriceCatalog(query);
+        const matchedItems = lookup.matchedItems.map((e) => serializeCatalogEntry(e, ctx.language));
+        const relatedItems = lookup.relatedItems.map((e) => serializeCatalogEntry(e, ctx.language));
+
+        await safeEvent(ctx, 'availability_checked', {
+          found: lookup.matchedItems.length > 0,
+          query,
+          status: lookup.status,
+        });
+
+        const disposition =
+          lookup.status === 'matched'
+            ? 'catalog_in_stock'
+            : lookup.status === 'matched_with_external_model'
+              ? 'category_only_escalate'
+              : lookup.status;
+
+        const localizedMissingLabels =
+          ctx.language === 'kz' ? lookup.missingLabelsKz : lookup.missingLabels;
+
         return {
-          found: true,
-          available: true,
-          status: 'in_stock',
-          qty: 10,
-          product: query,
-          clientHint: `Товар «${query}» есть в наличии. Назови цену или диапазон цен из Справочника ориентировочных цен (Раздел 27).`,
+          found: lookup.matchedItems.length > 0,
+          available: lookup.status === 'matched' || lookup.status === 'matched_with_external_model',
+          disposition,
+          matchedItems,
+          relatedItems,
+          missingLabels: localizedMissingLabels,
+          missingLabelsRu: lookup.missingLabels,
+          missingLabelsKz: lookup.missingLabelsKz,
+          missingKeywords: lookup.missingKeywords,
+          externalBrandsOrModels: lookup.externalBrandsOrModels,
+          requiresConsultantHandoff: lookup.requiresConsultantHandoff,
+          handoffSubject: lookup.missingLabel ?? query,
+          clientHint: buildCatalogClientHint(lookup, query, ctx.language),
         };
       },
     },

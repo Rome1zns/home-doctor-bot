@@ -47,9 +47,10 @@ describe('PromptBuilder.build — ключевые блоки правил', () 
     expect(prompt).toContain('save_client_info');
   });
 
-  it('наличие/цена — только после проверки наличия, без выдумывания', () => {
-    expect(prompt).toContain('ТОЛЬКО после проверки наличия');
-    expect(prompt).toMatch(/не выдумывай наличие/i);
+  it('наличие/цена — только из check_availability и Справочника (Раздел 27), без выдумывания', () => {
+    expect(prompt).toContain('check_availability');
+    expect(prompt).toContain('ЕДИНСТВЕННЫЙ источник цен');
+    expect(prompt).toMatch(/ЗАПРЕЩЕНО.*придумывать цену|НЕ выдумывай цену/i);
   });
 
   it('правило аналога и корзина с параметрами', () => {
@@ -58,10 +59,10 @@ describe('PromptBuilder.build — ключевые блоки правил', () 
     expect(prompt).toContain('параметр');
   });
 
-  it('триггеры передачи консультанту: чек, агрессия, вне профиля', () => {
+  it('триггеры передачи консультанту: чек, out_of_scope (модели/товары вне прайса)', () => {
     expect(prompt).toContain('чек');
-    expect(prompt).toContain('агресс');
-    expect(prompt).toMatch(/вне профиля|вне.{0,6}компетенции/i);
+    expect(prompt).toContain('out_of_scope');
+    expect(prompt).toMatch(/вне профиля|вне прайса/i);
     expect(prompt).toContain('консультант');
   });
 
@@ -85,8 +86,8 @@ describe('PromptBuilder.build — ключевые блоки правил', () 
     expect(prompt).toMatch(/телефон у нас уже есть|телефон.*НЕ спрашивай/i);
   });
 
-  it('неуверенность НЕ повод для передачи: бот всегда сначала отвечает сам', () => {
-    expect(prompt).toContain('СНАЧАЛА ВСЕГДА ОТВЕЧАЙ САМ');
+  it('неуверенность НЕ повод для передачи по общим знаниям: бот отвечает сам', () => {
+    expect(prompt).toContain('БОТ ОТВЕЧАЕТ САМ');
     expect(prompt).toMatch(/НЕУВЕРЕННОСТЬ.*НЕ повод/);
     expect(prompt).toMatch(/нет дословно в базе/i);
     // Старой формулы «не уверен → передам вас консультанту, он подскажет» в промпте больше нет.
@@ -123,7 +124,7 @@ describe('PromptBuilder.build — ключевые блоки правил', () 
     // Ключевые аптечные маркеры, которых нет в туристическом промпте:
     expect(prompt).toContain('Домашний Доктор');
     expect(prompt).toMatch(/медицинск\p{L}* издели/iu);
-    expect(prompt).toMatch(/НЕ ЗДОРОВАЙСЯ ПОВТОРНО/);
+    expect(prompt).toMatch(/НЕ нужно заново здороваться/i);
     expect(prompt).toContain('knowledge_search');
     expect(prompt).toContain('check_availability');
   });
@@ -139,12 +140,13 @@ describe('PromptBuilder.build — ключевые блоки правил', () 
     expect(prompt).toMatch(/можно прийти/i);
   });
 
-  it('категории синхронизированы с mock-каталогом, без старых направлений', () => {
+  it('категории синхронизированы с единым прайсом (включая ортопедию и реабилитацию)', () => {
     expect(prompt).toContain('небулайзеры');
     expect(prompt).toContain('тонометры');
     expect(prompt).toContain('пульсоксиметры');
     expect(prompt).toContain('глюкометры');
-    expect(prompt).not.toMatch(/ортопед|реабилитац|корсет/i);
+    expect(prompt).toContain('Инвалидные коляски');
+    expect(prompt).toContain('Фотолампа от желтушки: только в аренду');
     expect(prompt).toMatch(/забот/i);
   });
 

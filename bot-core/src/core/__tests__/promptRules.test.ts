@@ -108,9 +108,9 @@ describe('CORE_PROMPT — длина, формат и встречные воп�
     expect(prompt).not.toMatch(/1–3 уточняющих вопроса за раз/);
   });
 
-  it('простой/информационный вопрос → прямой ответ без подбора (пример «небулайзер»)', () => {
-    expect(prompt).toMatch(/Что такое небулайзер/);
-    expect(prompt).toMatch(/БЕЗ перехода в подбор/i);
+  it('простой/информационный вопрос → прямой ответ без подбора', () => {
+    expect(prompt).toMatch(/Простой справочный или информационный вопрос/i);
+    expect(prompt).toMatch(/не уводи в подбор/i);
   });
 });
 
@@ -215,25 +215,27 @@ describe('mentionsManagerToClient — стоп-слово «менеджер» �
   });
 });
 
-describe('раздел 6 — цена из инструмента (фича 2026-07-02): промпт разрешает цену ТОЛЬКО из pricePhrase', () => {
-  it('старый запрет «ЦЕНУ НЕ НАЗЫВАЙ НИКОГДА» и отсылка «стоимость подтвердит консультант» удалены', () => {
+describe('раздел 6 и 27 — строгие цены из единого прайса (без выдуманных брендов и моделей)', () => {
+  it('старый запрет «ЦЕНУ НЕ НАЗЫВАЙ НИКОГДА» и фальшивое «всегда в наличии» удалены', () => {
     const prompt = build({ language: 'ru' });
     expect(prompt).not.toContain('ЦЕНУ НЕ НАЗЫВАЙ НИКОГДА');
     expect(prompt).not.toContain('Точную стоимость подтвердит консультант');
+    expect(prompt).not.toContain('ВСЕГДА ЕСТЬ В НАЛИЧИИ');
+    expect(prompt).not.toContain('В наличии надежные бренды Omron, B.Well, Little Doctor');
   });
 
-  it('новые правила на месте: pricePhrase, розничная без скидок, формат диапазона', () => {
+  it('новые правила на месте: check_availability, единый справочник, внешние бренды, фотолампа', () => {
     const prompt = build({ language: 'ru' });
-    expect(prompt).toContain('pricePhrase');
-    expect(prompt).toMatch(/розничная цена без учёта скидок/i);
-    expect(prompt).toMatch(/примерно от 12 до 44 тысяч тенге/);
-    // Модель НЕ эскалирует по цене сама — это делает система (правило двух случаев сохранено).
-    expect(prompt).toMatch(/САМ escalate_to_manager по цене НЕ вызывай/);
+    expect(prompt).toContain('check_availability');
+    expect(prompt).toContain('ЕДИНСТВЕННЫЙ источник цен');
+    expect(prompt).toContain('9 000');
+    expect(prompt).toContain('9 500');
+    expect(prompt).toContain('только в аренду');
   });
 
-  it('регресс: §13 «ТОЛЬКО ДВА СЛУЧАЯ» и §23 «СПРОШУ И ВЕРНУСЬ» не тронуты', () => {
+  it('регресс: §13 передача консультанту и §23 «СПРОШУ И ВЕРНУСЬ» на месте', () => {
     const prompt = build({ language: 'ru' });
-    expect(prompt).toContain('ТОЛЬКО ДВА СЛУЧАЯ');
+    expect(prompt).toContain('ПЕРЕДАЧА КОНСУЛЬТАНТУ');
     expect(prompt).toMatch(/СПРОШУ И ВЕРНУСЬ|«спрошу и вернусь»/i);
   });
 });

@@ -98,3 +98,37 @@ export function detectPriceHandoff(
   }
   return missing;
 }
+
+/**
+ * Нужна ли автоматическая передача диалога консультанту по итогам проверки прайс-справочника:
+ *   - товар не найден в прайсе (напр., «слуховые аппараты»);
+ *   - запрошена конкретная модель/бренд не из прайса (напр., «ингалятор Omron»);
+ *   - фотолампа от желтушки («только в аренду»).
+ * Если модель уже сама вызвала escalate_to_manager в этом же ходу — повторно не эскалируем.
+ */
+export function detectCatalogConsultantHandoff(
+  invocations: readonly ToolInvocation[],
+): { subject: string; disposition: string } | null {
+  const alreadyEscalated = invocations.some(
+    (inv) => inv.name === 'escalate_to_manager' && !inv.error,
+  );
+  if (alreadyEscalated) return null;
+
+  for (const invocation of invocations) {
+    if (invocation.name !== 'check_availability' || invocation.error) continue;
+    const result = isRecord(invocation.result) ? invocation.result : null;
+    if (!result) continue;
+    if (result['requiresConsultantHandoff'] === true) {
+      const subjectRaw =
+        typeof result['handoffSubject'] === 'string' && result['handoffSubject'].trim().length > 0
+          ? result['handoffSubject'].trim()
+          : typeof invocation.args['query'] === 'string'
+            ? invocation.args['query'].trim()
+            : 'запрос по товару/модели';
+      const disposition =
+        typeof result['disposition'] === 'string' ? result['disposition'] : 'out_of_scope';
+      return { subject: subjectRaw, disposition };
+    }
+  }
+  return null;
+}

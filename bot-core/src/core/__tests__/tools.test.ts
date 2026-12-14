@@ -111,116 +111,93 @@ describe('knowledge_search — sources не утекают, chunks идут в e
     expect('sources' in result).toBe(false);
     expect(infoSpy).toHaveBeenCalled(); // источники ушли в лог
   });
+
+  it('вырезает посторонние цены и внешние бренды из ответа LightRAG (не сбивает прайс)', async () => {
+    const { deps, logger, mocks } = makeDeps();
+    mocks.knowledgeQuery.mockResolvedValue({
+      answer: 'Компрессорный ингалятор Omron CompAir стоит 28 900 ₸ и превращает лекарство в аэрозоль.',
+      sources: [],
+      chunks: ['Ингалятор B.Well WN-115 стоит 18 500 ₸, подходит для детей.'],
+    });
+    const result = (await byName(createTools(deps), 'knowledge_search').execute(
+      { query: 'что такое ингалятор?' },
+      makeCtx(logger),
+    )) as { answer: string; kbChunks: string[] };
+
+    expect(result.answer).not.toMatch(/Omron|CompAir|28\s*900/i);
+    expect(result.answer).toContain('превращает лекарство в аэрозоль');
+    expect(result.kbChunks[0]).not.toMatch(/B\.Well|18\s*500/i);
+    expect(result.kbChunks[0]).toContain('подходит для детей');
+  });
 });
 
-describe('check_availability — резолвер (findProductMatches) + наличие по 4 складам (checkAvailability)', () => {
-  const oneMatch = (name = 'Тонометр') => ({
-    status: 'confident' as const,
-    top: { ref_key: 'p1', name, score: 1 },
-    candidates: [{ ref_key: 'p1', name, score: 1 }],
+describe('check_availability — единый официальный прайс-справочник', () => {
+  it('категория из прайса («ингалятор») → found=true, catalog_in_stock, без эскалации', async () => {
+    const { deps, logger } = makeDeps();
+    const result = (await byName(createTools(deps), 'check_availability').execute(
+      { query: 'ингалятор' },
+      makeCtx(logger),
+    )) as Record<string, unknown>;
+
+    expect(result['found']).toBe(true);
+    expect(result['disposition']).toBe('catalog_in_stock');
+    expect(result['requiresConsultantHandoff']).toBe(false);
+    expect(result['clientHint']).toMatch(/20 000/);
   });
 
-  it('confident + in_stock → «Есть в наличии»; наружу только статус (без цены/остатка/склада)', async () => {
-    const checkAvailability = vi.fn().mockResolvedValue({ status: 'in_stock' });
-    const { deps, logger } = makeDeps({
-      productSearch: { resolve: vi.fn().mockResolvedValue(oneMatch()) },
-      inventory: { checkAvailability } as unknown as ToolsDeps['inventory'],
-    });
+  it('внешний бренд/модель («ингалятор Omron») → category_only_escalate + requiresConsultantHandoff=true', async () => {
+    const { deps, logger } = makeDeps();
     const result = (await byName(createTools(deps), 'check_availability').execute(
-      { query: 'тонометр' },
+      { query: 'ингалятор Omron' },
       makeCtx(logger),
-    )) as { disposition: string; clientHint: string; found: boolean; product: Record<string, unknown> };
+    )) as Record<string, unknown>;
 
-    expect(checkAvailability).toHaveBeenCalledWith('p1'); // наличие из 1С по ref_key, НЕ getStock
-    expect(result.found).toBe(true);
-    expect(result.disposition).toBe('in_stock');
-    expect(result.clientHint).toMatch(/есть в наличии/i);
-    // приватность: продукт несёт МОДЕЛИ только ref_key+name (для cart_add); ни цены/остатка/склада.
-    expect(Object.keys(result.product).sort()).toEqual(['name', 'productRef']);
-    expect(result).not.toHaveProperty('items');
+    expect(result['found']).toBe(true);
+    expect(result['disposition']).toBe('category_only_escalate');
+    expect(result['requiresConsultantHandoff']).toBe(true);
+    expect(result['externalBrandsOrModels']).toEqual(['Omron']);
+    expect(result['clientHint']).toMatch(/БЕЗ привязки к бренду\/модели/i);
   });
 
-  it('confident + out_of_stock → «Сейчас нет в наличии»', async () => {
-    const { deps, logger } = makeDeps({
-      productSearch: { resolve: vi.fn().mockResolvedValue(oneMatch('Тонометр Omron M2')) },
-      inventory: { checkAvailability: vi.fn().mockResolvedValue({ status: 'out_of_stock' }) } as unknown as ToolsDeps['inventory'],
-    });
+  it('отсутствующий товар («слуховые аппараты») → not_in_catalog + смежные батарейки + передача консультанту', async () => {
+    const { deps, logger } = makeDeps();
     const result = (await byName(createTools(deps), 'check_availability').execute(
-      { query: 'omron m2' },
+      { query: 'слуховые аппараты' },
       makeCtx(logger),
-    )) as { disposition: string; clientHint: string };
-    expect(result.disposition).toBe('out_of_stock');
-    expect(result.clientHint).toMatch(/Сейчас нет в наличии/i);
+    )) as Record<string, unknown>;
+
+    expect(result['found']).toBe(false);
+    expect(result['disposition']).toBe('not_in_catalog');
+    expect(result['requiresConsultantHandoff']).toBe(true);
+    expect((result['relatedItems'] as Array<Record<string, unknown>>)[0]?.['id']).toBe(
+      'hearing-aid-batteries',
+    );
+    expect(result['clientHint']).toMatch(/НЕ говори «Да, есть в наличии»/i);
   });
 
-  it('confident + unknown (1С недоступна/таймаут) → НЕ передаёт, отвечает по сути о товаре, found=false', async () => {
-    const { deps, logger } = makeDeps({
-      productSearch: { resolve: vi.fn().mockResolvedValue(oneMatch()) },
-      inventory: { checkAvailability: vi.fn().mockResolvedValue({ status: 'unknown' }) } as unknown as ToolsDeps['inventory'],
-    });
+  it('фотолампа от желтушки → rental_only без цены и с передачей консультанту', async () => {
+    const { deps, logger } = makeDeps();
     const result = (await byName(createTools(deps), 'check_availability').execute(
-      { query: 'тонометр' },
+      { query: 'фотолампа от желтушки' },
       makeCtx(logger),
-    )) as { disposition: string; clientHint: string; found: boolean };
-    expect(result.disposition).toBe('unknown');
-    // Правило 2 случаев для МОДЕЛИ сохраняется: 1С недоступна — модель сама НЕ передаёт и отвечает
-    // по сути; детерминированную передачу «цены нет» (если клиент спрашивал цену/наличие) делает
-    // оркестратор по маркеру priceMissing.
-    expect(result.clientHint).not.toMatch(/передам ваш запрос консультанту/i);
-    expect(result.clientHint).toMatch(/САМ консультанту НЕ передавай/i);
-    expect(result.clientHint).toMatch(/по сути о товаре/i);
-    expect(result.found).toBe(false);
+    )) as Record<string, unknown>;
+
+    expect(result['disposition']).toBe('rental_only');
+    expect(result['requiresConsultantHandoff']).toBe(true);
+    expect(result['clientHint']).toMatch(/только в аренду/i);
   });
 
-  it('none → not_found: уточняющий вопрос, БЕЗ фраз «не нашёл в базе/системе»', async () => {
-    const { deps, logger } = makeDeps({
-      productSearch: { resolve: vi.fn().mockResolvedValue({ status: 'none', top: null, candidates: [] }) },
-    });
+  it('трость 4-опорная → исправленная цена 9 000 – 9 500 ₸ (не 90 000)', async () => {
+    const { deps, logger } = makeDeps();
     const result = (await byName(createTools(deps), 'check_availability').execute(
-      { query: 'нет такого' },
+      { query: 'трость 4х ножка' },
       makeCtx(logger),
-    )) as { found: boolean; disposition: string; clientHint: string };
-    expect(result.found).toBe(false);
-    expect(result.disposition).toBe('not_found');
-    expect(result.clientHint).toMatch(/уточняющий вопрос/i);
-  });
+    )) as Record<string, unknown>;
 
-  it('ambiguous → уточняющий вопрос со списком названий (без кода/цены/склада)', async () => {
-    const { deps, logger } = makeDeps({
-      productSearch: {
-        resolve: vi.fn().mockResolvedValue({
-          status: 'ambiguous',
-          top: { ref_key: 'p1', name: 'Тонометр Omron M2', score: 1 },
-          candidates: [
-            { ref_key: 'p1', name: 'Тонометр Omron M2', score: 1 },
-            { ref_key: 'p2', name: 'Тонометр Omron M3', score: 1 },
-          ],
-        }),
-      },
-    });
-    const result = (await byName(createTools(deps), 'check_availability').execute(
-      { query: 'тонометр omron' },
-      makeCtx(logger),
-    )) as { disposition: string; candidates: string[]; clientHint: string };
-    expect(result.disposition).toBe('ambiguous');
-    expect(result.candidates).toHaveLength(2);
-    expect(result.clientHint).toMatch(/уточняющий вопрос/i);
-  });
-
-  it('сбой резолвера (Supabase недоступна) → unknown: НЕ передаёт, отвечает по сути, found не выставлен', async () => {
-    const { deps, logger } = makeDeps({
-      productSearch: { resolve: vi.fn().mockRejectedValue(new Error('Supabase недоступна')) },
-    });
-    const result = (await byName(createTools(deps), 'check_availability').execute(
-      { query: 'тонометр' },
-      makeCtx(logger),
-    )) as { disposition: string; clientHint: string; found?: boolean };
-    expect(result.disposition).toBe('unknown');
-    // Правило 2 случаев для МОДЕЛИ: сбой резолвера — модель сама НЕ передаёт, отвечает по сути
-    // (маркер priceMissing здесь НЕ ставится — консервативно, см. priceHandoff.ts).
-    expect(result.clientHint).not.toMatch(/передам ваш запрос консультанту/i);
-    expect(result.clientHint).toMatch(/САМ консультанту НЕ передавай/i);
-    expect(result.found).toBeUndefined();
+    const matched = result['matchedItems'] as Array<Record<string, unknown>>;
+    expect(matched).toHaveLength(1);
+    expect(matched[0]?.['minPrice']).toBe(9000);
+    expect(matched[0]?.['maxPrice']).toBe(9500);
   });
 });
 
@@ -384,268 +361,12 @@ describe('валидация аргументов', () => {
   });
 });
 
-describe('check_availability — розничная цена (фича 2026-07-02)', () => {
-  const oneMatch = (name = 'Ингалятор B.Well WN-118') => ({
-    status: 'confident' as const,
-    top: { ref_key: 'p1', name, score: 1 },
-    candidates: [{ ref_key: 'p1', name, score: 1 }],
-  });
-  const ambiguous = () => ({
-    status: 'ambiguous' as const,
-    top: { ref_key: 'p1', name: 'Тонометр Omron M2', score: 1 },
-    candidates: [
-      { ref_key: 'p1', name: 'Тонометр Omron M2', score: 1 },
-      { ref_key: 'p2', name: 'Тонометр Omron M3', score: 1 },
-    ],
-  });
-  const price = (value: number) => ({
-    price: value,
-    priceThousands: Math.round(value / 1000),
-    fetchedAt: 0,
-    stale: false,
-  });
-  const range = (min: number, max: number, count: number, inStockMatched = count) => ({
-    min,
-    max,
-    minThousands: Math.round(min / 1000),
-    maxThousands: Math.round(max / 1000),
-    count,
-    inStockMatched,
-    fetchedAt: 0,
-    stale: false,
-  });
-
-  it('in_stock + цена → retailPrice и pricePhrase в результате, hint велит назвать цену дословно', async () => {
-    const { deps, logger } = makeDeps({
-      productSearch: { resolve: vi.fn().mockResolvedValue(oneMatch()) },
-      inventory: {
-        checkAvailability: vi.fn().mockResolvedValue({ status: 'in_stock' }),
-        getRetailPrice: vi.fn().mockResolvedValue(price(25900)),
-      } as unknown as ToolsDeps['inventory'],
-    });
-    const result = (await byName(createTools(deps), 'check_availability').execute(
-      { query: 'ингалятор b.well' },
-      makeCtx(logger),
-    )) as Record<string, unknown>;
-    expect(result['retailPrice']).toBe(25900);
-    expect(result['pricePhrase']).toBe('25 900 тенге');
-    expect(result).not.toHaveProperty('priceMissing');
-    expect(result['clientHint']).toMatch(/25 900 тенге/);
-    expect(result['clientHint']).toMatch(/без скидок/);
-  });
-
-  it('in_stock без цены → priceMissing, hint: цену не называть, «система выполнит передачу»', async () => {
-    const { deps, logger } = makeDeps({
-      productSearch: { resolve: vi.fn().mockResolvedValue(oneMatch()) },
-      inventory: {
-        checkAvailability: vi.fn().mockResolvedValue({ status: 'in_stock' }),
-        getRetailPrice: vi.fn().mockResolvedValue(null),
-      } as unknown as ToolsDeps['inventory'],
-    });
-    const result = (await byName(createTools(deps), 'check_availability').execute(
-      { query: 'ингалятор' },
-      makeCtx(logger),
-    )) as Record<string, unknown>;
-    expect(result['priceMissing']).toBe(true);
-    expect(result).not.toHaveProperty('retailPrice');
-    expect(result).not.toHaveProperty('pricePhrase');
-    expect(result['clientHint']).toMatch(/есть в наличии/i);
-    expect(result['clientHint']).toMatch(/система выполнит передачу автоматически/i);
-  });
-
-  it('сбой getRetailPrice → как «цены нет» (инструмент не бросает)', async () => {
-    const { deps, logger } = makeDeps({
-      productSearch: { resolve: vi.fn().mockResolvedValue(oneMatch()) },
-      inventory: {
-        checkAvailability: vi.fn().mockResolvedValue({ status: 'in_stock' }),
-        getRetailPrice: vi.fn().mockRejectedValue(new Error('снимок упал')),
-      } as unknown as ToolsDeps['inventory'],
-    });
-    const result = (await byName(createTools(deps), 'check_availability').execute(
-      { query: 'ингалятор' },
-      makeCtx(logger),
-    )) as Record<string, unknown>;
-    expect(result['priceMissing']).toBe(true);
-    expect(result).not.toHaveProperty('retailPrice');
-  });
-
-  it('out_of_stock → ни цены, ни priceMissing; getRetailPrice НЕ вызывается', async () => {
-    const getRetailPrice = vi.fn();
-    const { deps, logger } = makeDeps({
-      productSearch: { resolve: vi.fn().mockResolvedValue(oneMatch()) },
-      inventory: {
-        checkAvailability: vi.fn().mockResolvedValue({ status: 'out_of_stock' }),
-        getRetailPrice,
-      } as unknown as ToolsDeps['inventory'],
-    });
-    const result = (await byName(createTools(deps), 'check_availability').execute(
-      { query: 'ингалятор' },
-      makeCtx(logger),
-    )) as Record<string, unknown>;
-    expect(getRetailPrice).not.toHaveBeenCalled();
-    expect(result).not.toHaveProperty('priceMissing');
-    expect(result).not.toHaveProperty('retailPrice');
-  });
-
-  it('unknown → priceMissing (цену не получили), getRetailPrice НЕ вызывается', async () => {
-    const getRetailPrice = vi.fn();
-    const { deps, logger } = makeDeps({
-      productSearch: { resolve: vi.fn().mockResolvedValue(oneMatch()) },
-      inventory: {
-        checkAvailability: vi.fn().mockResolvedValue({ status: 'unknown' }),
-        getRetailPrice,
-      } as unknown as ToolsDeps['inventory'],
-    });
-    const result = (await byName(createTools(deps), 'check_availability').execute(
-      { query: 'ингалятор' },
-      makeCtx(logger),
-    )) as Record<string, unknown>;
-    expect(getRetailPrice).not.toHaveBeenCalled();
-    expect(result['priceMissing']).toBe(true);
-  });
-
-  it('ambiguous + диапазон → categoryPriceRange, pricePhrase «примерно от … до … тысяч тенге», hint «есть в наличии»', async () => {
-    const { deps, logger } = makeDeps({
-      productSearch: { resolve: vi.fn().mockResolvedValue(ambiguous()) },
-      inventory: {
-        getCategoryPriceRange: vi.fn().mockResolvedValue(range(12000, 44000, 29)),
-      } as unknown as ToolsDeps['inventory'],
-    });
-    const result = (await byName(createTools(deps), 'check_availability').execute(
-      { query: 'тонометр' },
-      makeCtx(logger),
-    )) as Record<string, unknown>;
-    expect(result['categoryPriceRange']).toEqual({ min: 12000, max: 44000, count: 29 });
-    expect(result['pricePhrase']).toBe('примерно от 12 до 44 тысяч тенге');
-    expect(result['clientHint']).toMatch(/есть в наличии/i);
-    expect(result).not.toHaveProperty('priceMissing');
-  });
-
-  it('ambiguous + одна позиция в диапазоне → точная цена', async () => {
-    const { deps, logger } = makeDeps({
-      productSearch: { resolve: vi.fn().mockResolvedValue(ambiguous()) },
-      inventory: {
-        getCategoryPriceRange: vi.fn().mockResolvedValue(range(25900, 25900, 1)),
-      } as unknown as ToolsDeps['inventory'],
-    });
-    const result = (await byName(createTools(deps), 'check_availability').execute(
-      { query: 'тонометр' },
-      makeCtx(logger),
-    )) as Record<string, unknown>;
-    expect(result['pricePhrase']).toBe('25 900 тенге');
-  });
-
-  it('ambiguous: в наличии есть, цен нет (count=0) → priceMissing + старый уточняющий hint', async () => {
-    const { deps, logger } = makeDeps({
-      productSearch: { resolve: vi.fn().mockResolvedValue(ambiguous()) },
-      inventory: {
-        getCategoryPriceRange: vi.fn().mockResolvedValue(range(0, 0, 0, 3)),
-      } as unknown as ToolsDeps['inventory'],
-    });
-    const result = (await byName(createTools(deps), 'check_availability').execute(
-      { query: 'глюкометр' },
-      makeCtx(logger),
-    )) as Record<string, unknown>;
-    expect(result['priceMissing']).toBe(true);
-    expect(result).not.toHaveProperty('categoryPriceRange');
-    expect(result['clientHint']).toMatch(/уточняющий вопрос/i);
-  });
-
-  it('ambiguous: категория не распознана (null) → старое поведение, без маркера', async () => {
-    const { deps, logger } = makeDeps({
-      productSearch: { resolve: vi.fn().mockResolvedValue(ambiguous()) },
-      inventory: {
-        getCategoryPriceRange: vi.fn().mockResolvedValue(null),
-      } as unknown as ToolsDeps['inventory'],
-    });
-    const result = (await byName(createTools(deps), 'check_availability').execute(
-      { query: 'омрон' },
-      makeCtx(logger),
-    )) as Record<string, unknown>;
-    expect(result).not.toHaveProperty('priceMissing');
-    expect(result).not.toHaveProperty('categoryPriceRange');
-    expect(result['clientHint']).toMatch(/уточняющий вопрос/i);
-  });
-
-  it('казахский язык контекста → pricePhrase на казахском', async () => {
-    const { deps, logger } = makeDeps({
-      productSearch: { resolve: vi.fn().mockResolvedValue(ambiguous()) },
-      inventory: {
-        getCategoryPriceRange: vi.fn().mockResolvedValue(range(12000, 44000, 29)),
-      } as unknown as ToolsDeps['inventory'],
-    });
-    const ctx = { ...makeCtx(logger), language: 'kz' as const };
-    const result = (await byName(createTools(deps), 'check_availability').execute(
-      { query: 'тонометр' },
-      ctx,
-    )) as Record<string, unknown>;
-    expect(result['pricePhrase']).toBe('шамамен 12 мың теңгеден 44 мың теңгеге дейін');
-  });
-
-  it('PRICE_ENABLED=false → маркер priceMissing НЕ ставится (полный возврат к старому поведению)', async () => {
-    vi.stubEnv('PRICE_ENABLED', 'false');
-    try {
-      const { deps, logger } = makeDeps({
-        productSearch: { resolve: vi.fn().mockResolvedValue(oneMatch()) },
-        inventory: {
-          checkAvailability: vi.fn().mockResolvedValue({ status: 'in_stock' }),
-          getRetailPrice: vi.fn().mockResolvedValue(null),
-        } as unknown as ToolsDeps['inventory'],
-      });
-      const result = (await byName(createTools(deps), 'check_availability').execute(
-        { query: 'ингалятор' },
-        makeCtx(logger),
-      )) as Record<string, unknown>;
-      expect(result).not.toHaveProperty('priceMissing');
-    } finally {
-      vi.unstubAllEnvs();
-    }
-  });
-
-  it('регресс: description escalate_to_manager по-прежнему «ТОЛЬКО в двух случаях»', () => {
+describe('escalate_to_manager — актуальное описание с 3 случаями (manual, checkout, out_of_scope)', () => {
+  it('description escalate_to_manager содержит manual, checkout и out_of_scope', () => {
     const { deps } = makeDeps();
     const tool = byName(createTools(deps), 'escalate_to_manager');
-    expect(tool.description).toMatch(/ТОЛЬКО в двух случаях/);
-  });
-});
-
-describe('check_availability — ambiguous при недоступном снимке цен (баг 2026-07-02)', () => {
-  const ambiguous = () => ({
-    status: 'ambiguous' as const,
-    top: { ref_key: 'p1', name: 'Тонометр Omron M2', score: 1 },
-    candidates: [
-      { ref_key: 'p1', name: 'Тонометр Omron M2', score: 1 },
-      { ref_key: 'p2', name: 'Тонометр Omron M3', score: 1 },
-    ],
-  });
-
-  it('range=null И 1С реально недоступна (checkAvailability→unknown) → priceMissing=true (Instagram-сценарий)', async () => {
-    const { deps, logger } = makeDeps({
-      productSearch: { resolve: vi.fn().mockResolvedValue(ambiguous()) },
-      inventory: {
-        getCategoryPriceRange: vi.fn().mockResolvedValue(null),
-        checkAvailability: vi.fn().mockResolvedValue({ status: 'unknown' }),
-      } as unknown as ToolsDeps['inventory'],
-    });
-    const result = (await byName(createTools(deps), 'check_availability').execute(
-      { query: 'тонометр' },
-      makeCtx(logger),
-    )) as Record<string, unknown>;
-    expect(result['priceMissing']).toBe(true);
-  });
-
-  it('range=null, но 1С отвечает (checkAvailability→out_of_stock) → категория реально не распознана, БЕЗ priceMissing', async () => {
-    const { deps, logger } = makeDeps({
-      productSearch: { resolve: vi.fn().mockResolvedValue(ambiguous()) },
-      inventory: {
-        getCategoryPriceRange: vi.fn().mockResolvedValue(null),
-        checkAvailability: vi.fn().mockResolvedValue({ status: 'out_of_stock' }),
-      } as unknown as ToolsDeps['inventory'],
-    });
-    const result = (await byName(createTools(deps), 'check_availability').execute(
-      { query: 'нечто странное' },
-      makeCtx(logger),
-    )) as Record<string, unknown>;
-    expect(result).not.toHaveProperty('priceMissing');
+    expect(tool.description).toContain('reason=manual');
+    expect(tool.description).toContain('reason=checkout');
+    expect(tool.description).toContain('reason=out_of_scope');
   });
 });

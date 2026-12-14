@@ -28,6 +28,7 @@ import type {
 import type { DedupStore, Whitelist } from '../../ingress/types.js';
 import { createOrchestrator, LOCK_WATCHDOG_MS } from '../orchestrator.js';
 import { GREETING_KZ, GREETING_RU } from '../greeting.js';
+import { buildFormatMenuReply, clearDialogFormat } from '../dialogFormat.js';
 
 const FROM = '77010000001';
 const CLIENT_ID = '11111111-1111-1111-1111-111111111111';
@@ -918,31 +919,40 @@ describe('MessageOrchestrator.handle — агрегация (debounce)', () => {
   });
 });
 
-describe('MessageOrchestrator.handle — приветствие по правилу 24 часов', () => {
-  it('первый контакт (ru) → дословный RU-скрипт отдельным сообщением + ответ агента по сути', async () => {
+describe('MessageOrchestrator.handle — меню формата и отключение дублирующего автоприветствия', () => {
+  it('чистое приветствие (ru) при undecided → интерактивное меню /1 /2 /3 без дубля GREETING_RU', async () => {
+    clearDialogFormat([FROM, CONV_ID, CLIENT_ID]);
     const { orchestrator, spies } = setup();
-    mockLastClientMessage(null); // диалог пуст → первый контакт
+    mockLastClientMessage(null);
+
+    await orchestrator.handle(makeIncoming({ kind: 'text', text: 'Привет' }));
+
+    const expectedMenu = buildFormatMenuReply('ru');
+    expect(spies.sendText).toHaveBeenCalledTimes(1);
+    expect(spies.sendText).toHaveBeenCalledWith(FROM, expectedMenu);
+    expect(spies.sendText).not.toHaveBeenCalledWith(FROM, GREETING_RU);
+    expect(spies.run).not.toHaveBeenCalled();
+  });
+
+  it('предметный первый вопрос (ru) → сразу ответ агента без дублирующего автоприветствия', async () => {
+    clearDialogFormat([FROM, CONV_ID, CLIENT_ID]);
+    const { orchestrator, spies } = setup();
+    mockLastClientMessage(null);
 
     await orchestrator.handle(makeIncoming({ kind: 'text', text: 'Есть тонометр?' }));
 
-    // Приветствие отправлено дословно и записано bot-сообщением (отдельный пузырь).
-    expect(spies.sendText).toHaveBeenCalledWith(FROM, GREETING_RU);
-    expect(spies.append).toHaveBeenCalledWith(
-      CONV_ID,
-      expect.objectContaining({ sender: 'bot', kind: 'text', text: GREETING_RU }),
-    );
-    // Входящее клиента зафиксировано агентным путём (история).
+    expect(spies.sendText).not.toHaveBeenCalledWith(FROM, GREETING_RU);
     expect(spies.append).toHaveBeenCalledWith(
       CONV_ID,
       expect.objectContaining({ sender: 'client', kind: 'text', text: 'Есть тонометр?' }),
     );
-    // ЗАТЕМ агент отвечает по сути (приветствие → ответ); агент сам не здоровается (промпт).
     expect(spies.run).toHaveBeenCalledTimes(1);
     expect(spies.sendText).toHaveBeenCalledWith(FROM, 'Здравствуйте, чем помочь?');
-    expect(spies.sendText).toHaveBeenCalledTimes(2); // приветствие + ответ агента
+    expect(spies.sendText).toHaveBeenCalledTimes(1);
   });
 
-  it('первый контакт (kz) → дословный KZ-скрипт + ответ агента', async () => {
+  it('предметный первый вопрос (kz) → сразу ответ агента без дублирующего GREETING_KZ', async () => {
+    clearDialogFormat([FROM, CONV_ID, CLIENT_ID]);
     const { orchestrator, spies } = setup();
     mockLastClientMessage(null);
 
@@ -950,22 +960,20 @@ describe('MessageOrchestrator.handle — приветствие по прави�
       makeIncoming({ kind: 'text', text: 'Қайырлы күн, маған тонометр керек' }),
     );
 
-    expect(spies.sendText).toHaveBeenCalledWith(FROM, GREETING_KZ);
-    expect(spies.append).toHaveBeenCalledWith(
-      CONV_ID,
-      expect.objectContaining({ sender: 'bot', kind: 'text', text: GREETING_KZ }),
-    );
+    expect(spies.sendText).not.toHaveBeenCalledWith(FROM, GREETING_KZ);
     expect(spies.run).toHaveBeenCalledTimes(1);
+    expect(spies.sendText).toHaveBeenCalledTimes(1);
   });
 
-  it('> 24 ч с последнего сообщения клиента → приветствие снова + ответ агента', async () => {
+  it('> 24 ч с последнего сообщения клиента → без дубля автоприветствия, сразу ответ агента', async () => {
+    clearDialogFormat([FROM, CONV_ID, CLIENT_ID]);
     const { orchestrator, spies } = setup();
     const old = new Date(Date.now() - 25 * 60 * 60 * 1000).toISOString();
     mockLastClientMessage(old);
 
     await orchestrator.handle(makeIncoming({ kind: 'text', text: 'А цена?' }));
 
-    expect(spies.sendText).toHaveBeenCalledWith(FROM, GREETING_RU);
+    expect(spies.sendText).not.toHaveBeenCalledWith(FROM, GREETING_RU);
     expect(spies.run).toHaveBeenCalledTimes(1);
     expect(spies.sendText).toHaveBeenCalledWith(FROM, 'Здравствуйте, чем помочь?');
   });

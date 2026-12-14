@@ -97,14 +97,6 @@ describe('productIdentity — категория «Подарки и аксес�
 
 // ─────────────────────────── A) check_availability не отдаёт чужой товар ───────────────────────────
 
-/** Форма результата check_availability, интересная гарду личности. */
-type AvailResult = {
-  disposition?: string;
-  retailPrice?: number;
-  pricePhrase?: string;
-  priceMissing?: boolean;
-};
-
 function makeCtx(logger: Logger): ToolContext {
   return {
     conversationId: 'c1',
@@ -116,7 +108,6 @@ function makeCtx(logger: Logger): ToolContext {
   };
 }
 
-/** Замоканные сервисы (по образцу tools.test.ts): полный inventory, override через `over`. */
 function toolsWith(over: Partial<ToolsDeps> = {}): ToolsDeps {
   const logger = createLogger({ sink: () => {} });
   return {
@@ -152,105 +143,53 @@ function checkAvailabilityTool(deps: ToolsDeps): Tool {
   return tool;
 }
 
-describe('check_availability — гард личности (fix A)', () => {
-  it('«тонометр Omron M2» → confident-ингалятор: НЕ отдаёт цену, отдаёт not_found + priceMissing', async () => {
-    const getRetailPrice = vi.fn().mockResolvedValue({ price: 25900, priceThousands: 26, fetchedAt: 0, stale: false });
-    const checkAvailability = vi.fn().mockResolvedValue({ status: 'in_stock' });
-    const deps = toolsWith({
-      productSearch: {
-        resolve: vi.fn().mockResolvedValue({
-          status: 'confident',
-          top: { ref_key: 'i1', name: 'Ингалятор компрессорный Omron NE-C102', score: 0.72 },
-          candidates: [{ ref_key: 'i1', name: 'Ингалятор компрессорный Omron NE-C102', score: 0.72 }],
-        }),
-      },
-      inventory: { checkAvailability, getRetailPrice } as unknown as ToolsDeps['inventory'],
-    });
+type AvailResult = {
+  disposition?: string;
+  matchedItems?: Array<{ id: string; name: string; minPrice: number | null; maxPrice: number | null }>;
+  externalBrandsOrModels?: string[];
+  requiresConsultantHandoff?: boolean;
+};
+
+describe('check_availability — гард личности и официальный прайс-справочник (fix A)', () => {
+  it('«тонометр Omron M2» → НЕ подменяет на ингалятор, даёт только тонометры + передачу консультанту', async () => {
+    const deps = toolsWith();
     const result = (await checkAvailabilityTool(deps).execute(
       { query: 'тонометр Omron M2' },
       makeCtx(deps.logger),
     )) as AvailResult;
 
-    expect(result['disposition']).toBe('not_found');
-    expect(result).not.toHaveProperty('retailPrice');
-    expect(result).not.toHaveProperty('pricePhrase');
-    expect(result['priceMissing']).toBe(true);
-    // Чужой товар даже не запрашивается в 1С по наличию/цене.
-    expect(checkAvailability).not.toHaveBeenCalled();
-    expect(getRetailPrice).not.toHaveBeenCalled();
+    expect(result.disposition).toBe('category_only_escalate');
+    expect(result.requiresConsultantHandoff).toBe(true);
+    expect(result.externalBrandsOrModels).toEqual(['Omron', 'm2']);
+    expect(result.matchedItems?.every((i) => i.id.startsWith('tonometer'))).toBe(true);
   });
 
-  it('верный товар (та же модель) → цена отдаётся как раньше', async () => {
-    const deps = toolsWith({
-      productSearch: {
-        resolve: vi.fn().mockResolvedValue({
-          status: 'confident',
-          top: { ref_key: 't1', name: 'Тонометр Omron M2 автоматический', score: 0.9 },
-          candidates: [{ ref_key: 't1', name: 'Тонометр Omron M2 автоматический', score: 0.9 }],
-        }),
-      },
-      inventory: {
-        checkAvailability: vi.fn().mockResolvedValue({ status: 'in_stock' }),
-        getRetailPrice: vi.fn().mockResolvedValue({ price: 25900, priceThousands: 26, fetchedAt: 0, stale: false }),
-      } as unknown as ToolsDeps['inventory'],
-    });
+  it('«ингалятор B.Well WN-118» → только категория ингаляторов/небулайзеров + эскалация по модели', async () => {
+    const deps = toolsWith();
     const result = (await checkAvailabilityTool(deps).execute(
-      { query: 'тонометр Omron M2' },
+      { query: 'ингалятор B.Well WN-118' },
       makeCtx(deps.logger),
     )) as AvailResult;
-    expect(result['disposition']).toBe('in_stock');
-    expect(result['retailPrice']).toBe(25900);
-    expect(result['pricePhrase']).toBe('25 900 тенге');
+
+    expect(result.disposition).toBe('category_only_escalate');
+    expect(result.requiresConsultantHandoff).toBe(true);
+    expect(result.matchedItems?.map((i) => i.id)).toEqual(['inhalers', 'nebulizer-ultrasonic']);
   });
 
-  it('ambiguous по конкретной модели без совпадений среди кандидатов → not_found + priceMissing (не диапазон)', async () => {
-    const getCategoryPriceRange = vi.fn();
-    const deps = toolsWith({
-      productSearch: {
-        resolve: vi.fn().mockResolvedValue({
-          status: 'ambiguous',
-          top: { ref_key: 't1', name: 'Тонометр Omron M3', score: 0.5 },
-          candidates: [
-            { ref_key: 't1', name: 'Тонометр Omron M3', score: 0.5 },
-            { ref_key: 't2', name: 'Тонометр LD-12', score: 0.46 },
-          ],
-        }),
-      },
-      inventory: { getCategoryPriceRange } as unknown as ToolsDeps['inventory'],
-    });
-    const result = (await checkAvailabilityTool(deps).execute(
-      { query: 'тонометр Omron M2' },
-      makeCtx(deps.logger),
-    )) as AvailResult;
-    expect(result['disposition']).toBe('not_found');
-    expect(result['priceMissing']).toBe(true);
-    expect(getCategoryPriceRange).not.toHaveBeenCalled(); // диапазон по категории НЕ считаем
-  });
-
-  it('«голая» категория (без модели) → диапазон отдаётся как раньше', async () => {
-    const deps = toolsWith({
-      productSearch: {
-        resolve: vi.fn().mockResolvedValue({
-          status: 'ambiguous',
-          top: { ref_key: 't1', name: 'Тонометр Omron M2', score: 0.5 },
-          candidates: [
-            { ref_key: 't1', name: 'Тонометр Omron M2', score: 0.5 },
-            { ref_key: 't2', name: 'Тонометр LD-12', score: 0.48 },
-          ],
-        }),
-      },
-      inventory: {
-        getCategoryPriceRange: vi.fn().mockResolvedValue({
-          min: 12000, max: 44000, minThousands: 12, maxThousands: 44, count: 29, inStockMatched: 29, fetchedAt: 0, stale: false,
-        }),
-      } as unknown as ToolsDeps['inventory'],
-    });
+  it('«сколько стоят тонометры?» (без бренда) → catalog_in_stock, без эскалации', async () => {
+    const deps = toolsWith();
     const result = (await checkAvailabilityTool(deps).execute(
       { query: 'сколько стоят тонометры?' },
       makeCtx(deps.logger),
     )) as AvailResult;
-    expect(result['disposition']).toBe('ambiguous');
-    expect(result['pricePhrase']).toBe('примерно от 12 до 44 тысяч тенге');
+
+    expect(result.disposition).toBe('catalog_in_stock');
+    expect(result.requiresConsultantHandoff).toBe(false);
+    expect(result.matchedItems?.map((i) => i.id)).toEqual([
+      'tonometer-auto',
+      'tonometer-semiauto',
+      'tonometer-manual',
+    ]);
   });
 });
 

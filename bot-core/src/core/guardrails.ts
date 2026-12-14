@@ -1,6 +1,18 @@
 import type OpenAI from 'openai';
 import type { AppConfig } from '../config/env.js';
 import type { ChatTurn, Language, ToolInvocation, ToolName } from '../domain/index.js';
+import {
+  allowedPriceSpecsForEntry,
+  CATALOG_ALLOWED_BRANDS,
+  EXTERNAL_BRAND_DETECT_RE,
+  EXTERNAL_BRAND_MATCH_RE,
+  findExternalBrandsAndModels,
+  matchesCatalogProductOrMissing,
+  matchesMissingProduct,
+  matchesWordPrefix,
+  PRICE_CATALOG_BY_ID,
+  type CatalogPriceMode,
+} from './priceCatalog.js';
 import { extractModelTokens, productIdentityMatches } from './productIdentity.js';
 
 export const DEFAULT_KNOWLEDGE_TOP_K = 6;
@@ -10,8 +22,31 @@ export const DEFAULT_KNOWLEDGE_COSINE_THRESHOLD = 0.2;
 // валюта» (диапазон БЕЗ «тыс/мың» и без валюты НЕ флагуется — «от 5 до 10 минут» безопасно),
 // «примерно/около/шамамен N». Используется и гейтом цены, и sanitizeMemoryText (прячет цены из
 // истории — модель обязана перепроверять цену инструментом на каждом ходу).
-const PRICE_RE =
-  /от\s*\d[\d\s.,]*\s*до\s*\d[\d\s.,]*\s*(?:тыс\p{L}*|мың)(?:\s*(?:₸|тенге|теңге|тнг|тг\.?|kzt))?|от\s*\d[\d\s.,]*\s*до\s*\d[\d\s.,]*\s*(?:₸|тенге|теңге|тнг|тг\.?|kzt)|\d[\d\s.,]*\s*(?:тыс\p{L}*|мың)(?:\s*(?:₸|тенге|теңге|тнг|тг\.?|kzt))?|\d[\d\s.,]*(?:₸|тенге|теңге|тнг|тг\.?|kzt)|(?:~|примерно|около|шамамен)\s*\d[\d\s.,]*/giu;
+const PRICE_UNIT_SUFFIX = '(?:₸|тенге|теңге|тнг|тг\\.?|т(?![\\p{L}])|kzt)';
+const NON_PRICE_UNITS = '(?!\\s*(?:дн|день|лет|год|мес|мин|час|см|мм|кг|мл|шт|пар))';
+const PRICE_RE = new RegExp(
+  [
+    // «от X до Y тысяч/мың [валюта]» или «X – Y тысяч/мың [валюта]» (без «от»)
+    `от\\s*\\d[\\d\\s.,]*\\s*(?:до|[-–—])\\s*\\d[\\d\\s.,]*\\s*(?:тыс\\p{L}*|мың)(?:\\s*${PRICE_UNIT_SUFFIX})?`,
+    `\\d[\\d\\s.,]*\\s*(?:до|[-–—])\\s*\\d[\\d\\s.,]*\\s*(?:тыс\\p{L}*|мың)(?:\\s*${PRICE_UNIT_SUFFIX})?`,
+    // «от X до Y ₸» или «X – Y ₸» (без слова «от», напр. «25 000 – 52 000 ₸»)
+    `от\\s*\\d[\\d\\s.,]*\\s*(?:до|[-–—])\\s*\\d[\\d\\s.,]*\\s*${PRICE_UNIT_SUFFIX}`,
+    `\\d[\\d\\s.,]*\\s*(?:до|[-–—])\\s*\\d[\\d\\s.,]*\\s*${PRICE_UNIT_SUFFIX}`,
+    // «от X до Y» (3+ цифры без единиц времени/размера) или «стоят/цена X – Y»
+    `от\\s*\\d[\\d\\s.,]{3,}\\s*(?:до|[-–—])\\s*\\d[\\d\\s.,]{3,}${NON_PRICE_UNITS}`,
+    `(?:сто(?:ит|ят)|цен[аы]|бағасы|құны)\\s+\\d[\\d\\s.,]{3,}\\s*(?:[-–—]|до)\\s*\\d[\\d\\s.,]{3,}${NON_PRICE_UNITS}`,
+    // Казахский диапазон «12 мың теңгеден ...» / «15 000 теңгеден ...»
+    `\\d[\\d\\s.,]*\\s*(?:мың\\s+теңгеден|теңгеден|тенгеден)`,
+    // Одиночное «N тысяч/мың [валюта]» или «N [валюта]»
+    `\\d[\\d\\s.,]*\\s*(?:тыс\\p{L}*|мың)(?:\\s*${PRICE_UNIT_SUFFIX})?`,
+    `\\d[\\d\\s.,]*\\s*(?:₸|тенге|теңге|тнг|тг\\.?|kzt)`,
+    `\\d[\\d\\s.,]{3,}\\s*т(?![\\p{L}])`,
+    // «примерно/около/шамамен N [тыс/мың] [валюта]» и «стоит/цена/бағасы N»
+    `(?:~|примерно|около|шамамен)\\s*\\d[\\d\\s.,]*(?:\\s*(?:тыс\\p{L}*|мың))?(?:\\s*${PRICE_UNIT_SUFFIX})?`,
+    `(?:сто(?:ит|ят)|цена|бағасы|құны)\\s+\\d[\\d\\s.,]{3,}${NON_PRICE_UNITS}`,
+  ].join('|'),
+  'giu',
+);
 const FORBIDDEN_META_RE =
   /(?:(?:в|из|по|согласно)\s+)?(?:баз[аеуы]?\s+знани[йя]|баз[аеуы]?|систем[аеуы]?|предоставленн(?:ых|ые|ой)\s+данн(?:ых|ые)|контекст[еау]?|1С|LightRAG|knowledge_search|check_availability|find_analog|tool_calls?|инструмент(?:а|ов)?|модель)/giu;
 const MANAGER_RE = /менеджер\p{L}*/giu;
@@ -47,13 +82,14 @@ const DOCX_RE = /[\w./\\-]*Домашн\p{L}*\s+Доктор[\w./\\-]*\.docx/giu
 // исходного набора (ингалятор/тонометр/…) — иначе «есть у вас корсет?» не форсит check_availability
 // и не считается вопросом наличия для детерминированной передачи «цены нет» (detectPriceHandoff).
 const PRODUCT_RE =
-  /ингалятор|небулайзер|тонометр|пульсоксиметр|глюкометр|корсет|бандаж|ортез|ходунк|коляск|кресло-коляск|костыл|трост[ьи]|стельк|товар|модель|бренд|omron|microlife|b\.?\s*well|little doctor|a&d|and|contour|accu-?chek|beurer|compair|ua-?777|m2|m3|r2|bm\s*27/iu;
+  /ингалятор|инголятор|небулайзер|тонометр|пульсоксиметр|пульсокситетр|оксиметр|глюкометр|корсет|карсет|бандаж|ортез|фиксатор|наколен|осанк|ходунк|роллатор|ролятор|коляск|каляск|кресло-коляск|костыл|кастыл|канадк|трост[ьи]|стельк|товар|модель|бренд|кроват|матрац|матрас|противопролежн|термометр|градусник|концентратор|кислород|коктейл|баллон|молокоотсос|малокоотсос|слухов|усилител|есту|батарейк|баторейк|ирригатор|иригатор|стетоскоп|фонендоскоп|рециркулятор|рецыркулятор|облучател|фотоламп|ламп|дарсонвал|д'арсонвал|дорсенвал|аппликатор|апплекатор|подгузник|памперс|пеленк|пелёнк|судно|мочеприемник|мочеприёмник|мочесборник|сборник\s+мочи|калоприемник|калоприёмник|стом[аеуы]|пенк|крем|отсос|аспиратор|поручн|насадк|унитаз|стул|весы|высы|увлажнител|увложнител|массаж|грелк|валик|волик|эспандер|экспандер|фитбол|маск|бахил|бинт|марл|пластыр|септик|антисептик|косметик|соск|пустышк|браслет|брош|термос|футболк|ручк|брелок|брилк|носк|гипс|скотчкаст|скарификатор|скорефикатор|ланцет|тест-полоск|чулк|воротник|подушк|коврик|разделител|прокладк|шведск|тренаж|тренож|палк|арба|таяқ|балдақ|балдағ|жөргек|жөргег|omron|microlife|b\.?\s*well|little doctor|a&d|and|contour|accu-?chek|beurer|compair|samsung|xiaomi|ua-?777|m2|m3|r2|bm\s*27/iu;
 const AVAILABILITY_QUERY_RE = /налич|есть|бар ма|бар|остат|доступ|купить|заказ|склад/iu;
+const RENTAL_ONLY_QUERY_RE = /фотоламп|желтушк/iu;
 // Запрос цены (ru + kk: «қанша тұрады», «бағасы», «құны», «теңге»). «сколько стои[тл]/стоя[тл]»
 // покрывает ед./мн. число и прошедшее время («сколько стоят», «сколько стоило»); «тг» — с границей
 // слова (?<!\p{L})…(?!\p{L}), иначе матчит подстроку в «отгрузка»/«постгарантийный».
 const PRICE_QUERY_RE =
-  /сколько\s+(?:это\s+)?(?:сто(?:ит|ят|ил[оа]?)|будет\s+стоить)|цен[аеуы]|стоимость|прайс|поч[её]м|₸|тенге|теңге|(?<!\p{L})тг\.?(?!\p{L})|kzt|қанша\s+тұрады|(?<!\p{L})бағас\p{L}*|(?<!\p{L})баға(?!\p{L})|(?<!\p{L})құны/iu;
+  /сколько\s+(?:это\s+)?(?:сто(?:ит|ят|ил[оа]?)|будет\s+стоить)|цен[аеуы]|стоимость|прайс|поч[её]м|₸|тенге|теңге|(?<!\p{L})тг\.?(?!\p{L})|kzt|қанша\s+тұрады|(?<!\p{L})қанша(?!\p{L})(?!\s*(?:жас|уақыт|күн|сағат|минут|сек|см|мм|м(?!\p{L})|кг|гр|мл|л(?!\p{L})|дана|рет|ай|жыл|өлшем|размер))|(?<!\p{L})бағас\p{L}*|(?<!\p{L})баға(?!\p{L})|(?<!\p{L})құны/iu;
 const TECH_QUERY_RE =
   /характерист|точност|памят|манжет|функц|режим|компрессор|отлича|сравн|гарант|измер|автомат|полуавтомат|afib|адаптер/iu;
 const CONTACT_QUERY_RE =
@@ -286,12 +322,31 @@ export interface FactIntent {
   continuesSelection: boolean;
 }
 
+export interface CatalogEvidenceItem {
+  id: string;
+  name: string;
+  priceMode: CatalogPriceMode;
+  minPrice: number | null;
+  maxPrice: number | null;
+  exactPrices?: readonly number[];
+  allowedBrands?: readonly string[];
+  keywords?: readonly string[];
+}
+
 export interface GroundingEvidence {
   kbChunks: string[];
   availabilityResults: AvailabilityEvidence[];
   analogResults: AnalogEvidence[];
   /** Диапазоны розничных цен по категории из check_availability (categoryPriceRange). */
   priceRanges: PriceRangeEvidence[];
+  /** Совпадения из официального справочника цен (в режиме каталога без 1С). */
+  catalogMatches: CatalogEvidenceItem[];
+  catalogRelated: CatalogEvidenceItem[];
+  catalogDisposition: string | null;
+  catalogDispositions: string[];
+  catalogMissingLabels: string[];
+  catalogMissingKeywords: string[];
+  catalogExternalBrandsOrModels: string[];
   contactsSource: string | null;
   knowledgeQueried: boolean;
   knowledgeEmpty: boolean;
@@ -376,11 +431,19 @@ export function isGreetingOnly(text: string): boolean {
 export function classifyIntent(text: string, history?: readonly ChatTurn[]): FactIntent {
   const trimmed = text.trim();
   const asksPrice = PRICE_QUERY_RE.test(trimmed);
-  const asksProduct = PRODUCT_RE.test(trimmed);
+  const asksProduct = PRODUCT_RE.test(trimmed) || matchesCatalogProductOrMissing(trimmed);
   // Ассортиментный/подборный вопрос БЕЗ конкретной модели («какие ингаляторы есть?», «посоветуй
   // тонометр») → информационный: бот отвечает сам, наличие 1С не форсим, в передачу не уводим.
-  // Конкретная модель в тексте (containsBrandOrModel) снимает признак — наличие проверяет 1С.
-  const isAssortmentInfo = ASSORTMENT_QUERY_RE.test(trimmed) && !containsBrandOrModel(trimmed);
+  // Конкретная модель/бренд или rental_only-позиция (фотолампа) снимает признак — форсим check_availability.
+  const hasExternalBrandOrModel =
+    EXTERNAL_BRAND_DETECT_RE.test(trimmed) || findExternalBrandsAndModels(trimmed).length > 0;
+  const isRentalOnlyQuery = RENTAL_ONLY_QUERY_RE.test(trimmed);
+  const isMissingProductQuery = matchesMissingProduct(trimmed);
+  const isAssortmentInfo =
+    ASSORTMENT_QUERY_RE.test(trimmed) &&
+    !containsBrandOrModel(trimmed) &&
+    !isRentalOnlyQuery &&
+    !isMissingProductQuery;
   // «есть» в ассортиментном вопросе НЕ считаем запросом наличия (иначе «какие X есть?» → форс-1С →
   // ложная передача). Явный запрос цены (asksPrice) ассортимент НЕ снимает — цена всегда из 1С.
   const asksAvailability = AVAILABILITY_QUERY_RE.test(trimmed) && asksProduct && !isAssortmentInfo;
@@ -414,7 +477,11 @@ export function classifyIntent(text: string, history?: readonly ChatTurn[]): Fac
       asksProductInfo ||
       likelyGibberish ||
       continuesSelection,
-    requiresAvailability: asksPrice || asksAvailability,
+    requiresAvailability:
+      asksPrice ||
+      asksAvailability ||
+      (asksProduct && hasExternalBrandOrModel) ||
+      isRentalOnlyQuery,
     requiresContacts,
     asksProduct,
     asksPrice,
@@ -435,6 +502,13 @@ export function nextForcedToolChoice(
   isLast: boolean,
 ): OpenAI.ChatCompletionToolChoiceOption {
   if (isLast) return 'none';
+  const called = (name: ToolName) => invocations.some((inv) => inv.name === name);
+  if (intent.requiresAvailability && toolsByName.has('check_availability') && !called('check_availability')) {
+    return { type: 'function', function: { name: 'check_availability' } };
+  }
+  if (intent.requiresKnowledge && toolsByName.has('knowledge_search') && !called('knowledge_search')) {
+    return { type: 'function', function: { name: 'knowledge_search' } };
+  }
   return 'auto';
 }
 
@@ -478,6 +552,37 @@ export function contactEvidenceMessage(config?: Partial<AppConfig>): string {
   );
 }
 
+function parseCatalogItems(raw: unknown): CatalogEvidenceItem[] {
+  if (!Array.isArray(raw)) return [];
+  const out: CatalogEvidenceItem[] = [];
+  for (const item of raw) {
+    const row = asRecord(item);
+    if (!row) continue;
+    const id = stringField(row, 'id');
+    const name = stringField(row, 'name');
+    const priceMode = stringField(row, 'priceMode') as CatalogPriceMode | null;
+    if (!id || !name || !priceMode) continue;
+    const minPrice = numberField(row, 'minPrice');
+    const maxPrice = numberField(row, 'maxPrice');
+    const exactPrices = Array.isArray(row['exactPrices'])
+      ? row['exactPrices'].filter((n): n is number => typeof n === 'number' && Number.isFinite(n))
+      : undefined;
+    const allowedBrands = arrayOfStrings(row['allowedBrands']);
+    const keywords = arrayOfStrings(row['keywords']);
+    out.push({
+      id,
+      name,
+      priceMode,
+      minPrice,
+      maxPrice,
+      ...(exactPrices ? { exactPrices } : {}),
+      ...(allowedBrands.length > 0 ? { allowedBrands } : {}),
+      ...(keywords.length > 0 ? { keywords } : {}),
+    });
+  }
+  return out;
+}
+
 export function collectGroundingEvidence(
   invocations: readonly ToolInvocation[],
   config?: Partial<AppConfig>,
@@ -487,6 +592,13 @@ export function collectGroundingEvidence(
     availabilityResults: [],
     analogResults: [],
     priceRanges: [],
+    catalogMatches: [],
+    catalogRelated: [],
+    catalogDisposition: null,
+    catalogDispositions: [],
+    catalogMissingLabels: [],
+    catalogMissingKeywords: [],
+    catalogExternalBrandsOrModels: [],
     contactsSource: verifiedContactsSource(config),
     knowledgeQueried: false,
     knowledgeEmpty: false,
@@ -577,6 +689,59 @@ export function collectGroundingEvidence(
           evidence.priceRanges.push({ min, max, count });
         }
       }
+      // Форма результата каталога цен (tools.ts в автономном прайс-режиме):
+      const catMatches = parseCatalogItems(result?.['matchedItems']);
+      const catRelated = parseCatalogItems(result?.['relatedItems']);
+      if (catMatches.length > 0 || catRelated.length > 0 || typeof result?.['disposition'] === 'string') {
+        const disp = stringField(result, 'disposition');
+        if (
+          disp === 'catalog_in_stock' ||
+          disp === 'category_only_escalate' ||
+          disp === 'rental_only' ||
+          disp === 'not_in_catalog' ||
+          disp === 'partial_with_missing'
+        ) {
+          if (!evidence.catalogDispositions.includes(disp)) {
+            evidence.catalogDispositions.push(disp);
+          }
+          evidence.catalogMatches.push(...catMatches);
+          evidence.catalogRelated.push(...catRelated);
+          evidence.catalogMissingLabels.push(...arrayOfStrings(result?.['missingLabels']));
+          evidence.catalogMissingKeywords.push(...arrayOfStrings(result?.['missingKeywords']));
+          evidence.catalogExternalBrandsOrModels.push(
+            ...arrayOfStrings(result?.['externalBrandsOrModels']),
+          );
+
+          const disps = new Set(evidence.catalogDispositions);
+          const hasNonRentalMatch = evidence.catalogMatches.some(
+            (item) => item.priceMode !== 'rental_only',
+          );
+          const hasMissing =
+            disps.has('not_in_catalog') ||
+            disps.has('partial_with_missing') ||
+            evidence.catalogMissingKeywords.length > 0;
+          const hasExternal =
+            disps.has('category_only_escalate') ||
+            evidence.catalogExternalBrandsOrModels.length > 0;
+          const hasRental =
+            disps.has('rental_only') ||
+            evidence.catalogMatches.some((item) => item.priceMode === 'rental_only');
+
+          if (hasMissing && hasNonRentalMatch) {
+            evidence.catalogDisposition = 'partial_with_missing';
+          } else if (hasMissing && !hasNonRentalMatch) {
+            evidence.catalogDisposition = 'not_in_catalog';
+          } else if (hasRental && !hasNonRentalMatch) {
+            evidence.catalogDisposition = 'rental_only';
+          } else if (hasExternal) {
+            evidence.catalogDisposition = 'category_only_escalate';
+          } else if (disps.has('catalog_in_stock')) {
+            evidence.catalogDisposition = 'catalog_in_stock';
+          } else {
+            evidence.catalogDisposition = disp;
+          }
+        }
+      }
     }
 
     if (invocation.name === 'find_analog') {
@@ -601,6 +766,199 @@ export function collectGroundingEvidence(
   return evidence;
 }
 
+function hasCatalogModeEvidence(evidence: GroundingEvidence): boolean {
+  return evidence.catalogDisposition !== null;
+}
+
+const DOT_PLACEHOLDER = '\u0000';
+
+export function splitSentences(text: string): string[] {
+  const masked = text
+    // Бренды с точкой внутри (B.Well, B. Well, Dr. Frei, Dr.Frei)
+    .replace(/(?<![\p{L}])(b|dr)\.(?=\s*(?:well|frei)(?![\p{L}]))/giu, `$1${DOT_PLACEHOLDER}`)
+    // Десятичные числа (1.5, 38.5)
+    .replace(/(?<=\d)\.(?=\d)/gu, DOT_PLACEHOLDER)
+    // Адресные сокращения (ул. Ескелді, г. Талдыкорган и т.п.)
+    .replace(/(?<![\p{L}])(ул|г|пер|мкр|пр)\./giu, `$1${DOT_PLACEHOLDER}`)
+    // Внутренние точки составных сокращений (т.д., т.п.)
+    .replace(/(?<![\p{L}])т\.(?=\s*[дп]\.)/giu, `т${DOT_PLACEHOLDER}`)
+    // Сокращения единиц/оборотов (тыс., мл., шт., т.д., т.п., тг.), кроме конца предложения перед заглавной.
+    // Важно: без флага `i`, иначе lookahead (?!\s+[А-Я...]) срабатывает на строчные буквы.
+    .replace(
+      new RegExp(
+        `(?<![\\p{L}])([Тт][Ыы][Сс]|[Мм][Лл]|[Шш][Тт]|[Тт][Гг]|[Тт]${DOT_PLACEHOLDER}\\s*[ДдПп])\\.(?!\\s+[А-ЯЁІҢҒҚҮӨҰҺA-Z])`,
+        'gu',
+      ),
+      `$1${DOT_PLACEHOLDER}`,
+    );
+
+  return masked
+    .split(/[.!?;\n]+/u)
+    .map((s) => s.replaceAll(DOT_PLACEHOLDER, '.').trim())
+    .filter((s) => s.length > 0);
+}
+
+function externalBrandGrounded(
+  reply: string,
+  evidence: GroundingEvidence,
+  query?: string,
+): { ok: true } | { ok: false; reason: 'brand_price_binding' | 'ungrounded_brand_model' } {
+  const knownTokens = extractKnownBrandModelTokens(reply);
+  const catalogExternalTokens = findExternalBrandsAndModels(reply);
+  const allReplyTokens = uniqueStrings([...knownTokens, ...catalogExternalTokens]);
+  if (allReplyTokens.length === 0) return { ok: true };
+
+  // В одном предложении с внешним брендом/моделью НЕЛЬЗЯ указывать цену, если этого бренда нет
+  // среди разрешённых брендов 1С/каталога (иначе выходит «ингалятор Omron стоит 20 000»).
+  const haystack = [
+    ...evidence.kbChunks,
+    ...evidence.availabilityResults.map((item) =>
+      [item.name, item.category, item.brand, item.productRef].filter(Boolean).join(' '),
+    ),
+    ...evidence.analogResults.map((item) => [item.name, item.productRef].join(' ')),
+  ]
+    .join(' ')
+    .toLowerCase();
+
+  for (const sentence of splitSentences(reply)) {
+    const sentExternal = findExternalBrandsAndModels(sentence).filter(
+      (tok) => !haystack.includes(tok.toLowerCase()),
+    );
+    if (sentExternal.length > 0 && containsPrice(sentence)) {
+      return { ok: false, reason: 'brand_price_binding' };
+    }
+  }
+
+  const queryNorm = (query ?? '').toLowerCase();
+  const catalogExternalNorm = new Set(
+    evidence.catalogExternalBrandsOrModels.map((t) => t.toLowerCase()),
+  );
+
+  for (const token of allReplyTokens) {
+    const low = token.toLowerCase();
+    if (CATALOG_ALLOWED_BRANDS.includes(low)) continue;
+    if (haystack.includes(low)) continue;
+    // В прайс-режиме (category_only_escalate / not_in_catalog) допустимо упомянуть бренд/модель,
+    // которую назвал САМ клиент, ТОЛЬКО в контексте передачи/уточнения консультантом.
+    if (
+      hasCatalogModeEvidence(evidence) &&
+      (catalogExternalNorm.has(low) || (queryNorm.length > 0 && queryNorm.includes(low)))
+    ) {
+      continue;
+    }
+    return { ok: false, reason: 'ungrounded_brand_model' };
+  }
+
+  return { ok: true };
+}
+
+function extractCatalogRelatedKeywords(evidence: GroundingEvidence): string[] {
+  return evidence.catalogRelated.flatMap((entry) =>
+    entry.keywords && entry.keywords.length > 0
+      ? entry.keywords.map((kw) => kw.toLowerCase())
+      : [entry.name.toLowerCase().split(/\s+/u)[0] ?? ''].filter((w) => w.length >= 4),
+  );
+}
+
+function extractCatalogMissingTerms(evidence: GroundingEvidence): string[] {
+  if (evidence.catalogMissingKeywords.length > 0) {
+    return evidence.catalogMissingKeywords.map((kw) => kw.toLowerCase());
+  }
+  return evidence.catalogMissingLabels
+    .map((lbl) => lbl.slice(0, 6).toLowerCase())
+    .filter((term) => term.length >= 3);
+}
+
+const KZ_NEGATED_AVAIL_RE =
+  /(?<![\p{L}])(?:бар\s+емес|бар\s+жоқ|қолда\s+жоқ|сатылымда\s+жоқ|прайста\s+жоқ|жоқ|емес)(?![\p{L}])/giu;
+
+function stripAvailabilityNegations(text: string): string {
+  return text.replace(NEGATED_IN_STOCK_RE, ' ').replace(KZ_NEGATED_AVAIL_RE, ' ');
+}
+
+const RELATED_MODIFIER_MASK_RE =
+  /(?:(?:батарейк\p{L}*|элемент\p{L}*\s+питания|аккумулятор\p{L}*)\s+(?:на|для|к)\s+слухов\p{L}*(?:\s+аппарат\p{L}*)?|есту\s+аппарат\p{L}*(?:\s+(?:үшін|арналған))?\s*(?:арналған\s+)?(?:батаре\p{L}*|қорек\p{L}*))/giu;
+
+function sentenceMentionsMissing(lowerSentence: string, missingTerms: readonly string[]): boolean {
+  if (missingTerms.length === 0) return false;
+  const masked = lowerSentence.replace(RELATED_MODIFIER_MASK_RE, ' ');
+  return missingTerms.some((term) => masked.includes(term));
+}
+
+function catalogAvailabilityGrounded(reply: string, evidence: GroundingEvidence): boolean {
+  if (!evidence.availabilityChecked) return false;
+  const disp = evidence.catalogDisposition;
+  const relatedKeywords = extractCatalogRelatedKeywords(evidence);
+  const missingTerms = extractCatalogMissingTerms(evidence);
+  const externalNorm = evidence.catalogExternalBrandsOrModels.map((t) => t.toLowerCase());
+
+  if (disp === 'category_only_escalate') {
+    for (const sentence of splitSentences(reply)) {
+      const strippedNeg = stripAvailabilityNegations(sentence);
+      if (!POSITIVE_AVAILABILITY_RE.test(strippedNeg)) continue;
+      const lowerSentence = sentence.toLowerCase();
+      const hasExternalInSentence =
+        findExternalBrandsAndModels(sentence).length > 0 ||
+        externalNorm.some((tok) => tok.length >= 2 && lowerSentence.includes(tok));
+      if (hasExternalInSentence) return false;
+    }
+    return true;
+  }
+
+  if (disp === 'not_in_catalog' || disp === 'rental_only') {
+    for (const sentence of splitSentences(reply)) {
+      const strippedNeg = stripAvailabilityNegations(sentence);
+      if (POSITIVE_AVAILABILITY_RE.test(strippedNeg)) {
+        // Позитивное наличие на отсутствующий/арендный товар допустимо ТОЛЬКО если это отдельное
+        // предложение про смежный товар из прайса без упоминания отсутствующего товара.
+        const lowerSentence = sentence.toLowerCase();
+        if (sentenceMentionsMissing(lowerSentence, missingTerms)) return false;
+        const mentionsRelated = relatedKeywords.some((kw) => kw.length >= 4 && lowerSentence.includes(kw));
+        if (!mentionsRelated) return false;
+      }
+    }
+    return true;
+  }
+
+  const rentalItems = evidence.catalogMatches.filter((item) => item.priceMode === 'rental_only');
+  if (rentalItems.length > 0 && disp !== 'rental_only') {
+    for (const sentence of splitSentences(reply)) {
+      const strippedNeg = stripAvailabilityNegations(sentence);
+      if (!POSITIVE_AVAILABILITY_RE.test(strippedNeg)) continue;
+      const lowerSentence = sentence.toLowerCase();
+      if (rentalItems.some((item) => sentenceItemScore(item, lowerSentence) > 0)) {
+        return false;
+      }
+    }
+  }
+
+  if (disp === 'partial_with_missing') {
+    const matchedKeywords = evidence.catalogMatches
+      .filter((entry) => entry.priceMode !== 'rental_only')
+      .flatMap((entry) =>
+        entry.keywords && entry.keywords.length > 0
+          ? entry.keywords.map((kw) => kw.toLowerCase())
+          : [entry.name.toLowerCase().split(/\s+/u)[0] ?? ''].filter((w) => w.length >= 4),
+      );
+    for (const sentence of splitSentences(reply)) {
+      const strippedNeg = stripAvailabilityNegations(sentence);
+      if (!POSITIVE_AVAILABILITY_RE.test(strippedNeg)) continue;
+      const lowerSentence = sentence.toLowerCase();
+      if (
+        findExternalBrandsAndModels(sentence).length > 0 ||
+        externalNorm.some((tok) => tok.length >= 2 && lowerSentence.includes(tok))
+      ) {
+        return false;
+      }
+      if (sentenceMentionsMissing(lowerSentence, missingTerms)) return false;
+      const mentionsRelated = relatedKeywords.some((kw) => kw.length >= 4 && lowerSentence.includes(kw));
+      const mentionsMatched = matchedKeywords.some((kw) => kw.length >= 4 && lowerSentence.includes(kw));
+      if (!mentionsRelated && !mentionsMatched) return false;
+    }
+  }
+  return true;
+}
+
 export function groundingGate(input: {
   draft: string;
   intent: FactIntent;
@@ -611,9 +969,67 @@ export function groundingGate(input: {
 }): { reply: string; fallback: boolean; reason?: string; evidence: GroundingEvidence } {
   const evidence = collectGroundingEvidence(input.invocations, input.config);
   const reply = sanitizeClientReply(input.draft, input.language);
-  if (reply.length === 0) {
+  if (reply.length === 0 || isEmptyRetrievalText(reply)) {
     return fail('empty_reply', input.language, evidence);
   }
+  if (reply === safeFallback(input.language)) {
+    return { reply, fallback: false, evidence };
+  }
+  if (input.query && recommendsDeviceAsGift(input.query, reply)) {
+    return fail('gift_device_violation', input.language, evidence);
+  }
+  if (CONTACT_CLAIM_RE.test(reply) && !contactGrounded(reply, evidence)) {
+    return fail('ungrounded_contact', input.language, evidence);
+  }
+  if (
+    input.intent.likelyGibberish &&
+    (!evidence.knowledgeQueried || evidence.knowledgeEmpty) &&
+    !isSafeFallback(reply)
+  ) {
+    return fail('empty_knowledge', input.language, evidence);
+  }
+
+  if (
+    !hasCatalogModeEvidence(evidence) &&
+    evidence.availabilityResults.length > 0 &&
+    evidence.analogResults.length === 0 &&
+    input.query &&
+    (containsPrice(reply) || containsAvailabilityClaim(reply, input.intent)) &&
+    !evidence.availabilityResults.every((item) => productIdentityMatches(input.query!, item.name))
+  ) {
+    return fail('ungrounded_product_identity', input.language, evidence);
+  }
+
+  if (containsPrice(reply)) {
+    if ((input.intent.asksPrice || input.intent.asksAvailability) && !evidence.availabilityChecked) {
+      return fail('missing_check_availability', input.language, evidence);
+    }
+    if (!priceGrounded(reply, evidence, input.query)) {
+      return fail('ungrounded_price', input.language, evidence);
+    }
+  }
+
+  const brandCheck = externalBrandGrounded(reply, evidence, input.query);
+  if (!brandCheck.ok) {
+    return fail(brandCheck.reason, input.language, evidence);
+  }
+
+  const hasPositiveCatalogClaim =
+    hasCatalogModeEvidence(evidence) &&
+    POSITIVE_AVAILABILITY_RE.test(stripAvailabilityNegations(reply));
+  if (containsAvailabilityClaim(reply, input.intent) || hasPositiveCatalogClaim) {
+    if (!evidence.availabilityChecked) {
+      return fail('missing_check_availability', input.language, evidence);
+    }
+    if (hasCatalogModeEvidence(evidence)) {
+      if (!catalogAvailabilityGrounded(reply, evidence)) {
+        return fail('ungrounded_availability', input.language, evidence);
+      }
+    } else if (!availabilityGrounded(reply, evidence)) {
+      return fail('ungrounded_availability', input.language, evidence);
+    }
+  }
+
   return { reply, fallback: false, evidence };
 }
 
@@ -637,9 +1053,9 @@ export function sanitizeClientReply(text: string | null | undefined, language: L
   const normalized = enforceKazakhOnlyGreeting(text);
   const hasMultipleLines = normalized.includes('\n');
   const priceMatches = normalized.match(PRICE_RE) ?? [];
-  const isListOrMultiPrice = hasMultipleLines || priceMatches.length > 1;
+  const isPriceList = hasMultipleLines && priceMatches.length > 1;
 
-  if (isListOrMultiPrice) {
+  if (isPriceList) {
     const sanitized = sanitizeToolText(normalized)
       .replace(REFERENCES_TAIL_RE, '')
       .replace(DOCX_RE, '')
@@ -767,8 +1183,15 @@ function capitalizeFirst(text: string): string {
   return text.length === 0 ? text : text.charAt(0).toUpperCase() + text.slice(1);
 }
 
+const STOCK_MEMORY_RE = /\d+\s*(?:шт\.?|штук|ед\.?|экз\.?)/giu;
+
 export function sanitizeMemoryText(text: string): string {
-  return text.trim();
+  const maskedPrices = text
+    .replace(PRICE_RE, '[цена скрыта]')
+    .replace(STOCK_MEMORY_RE, '[остаток скрыт]');
+  return sanitizeToolText(maskedPrices)
+    .replace(KNOWN_BRAND_MODEL_RE, '[бренд/модель скрыты]')
+    .replace(EXTERNAL_BRAND_MATCH_RE, '[бренд/модель скрыты]');
 }
 
 export function isEmptyRetrievalText(text: string | null | undefined): boolean {
@@ -790,34 +1213,233 @@ function containsPrice(text: string): boolean {
 }
 
 /**
- * Все допустимые текстовые представления цены из evidence: сырое число и округления до тысяч
- * (floor/ceil/round — и как «тысячи», и обратно ×1000). Ответ «примерно от 12 до 44 тысяч тенге»
- * содержит числа 12/44, а evidence — 12000/44000: без представлений легитимная фраза глушилась бы.
+ * Все допустимые текстовые представления цены из evidence: сырое число (full) и округления до тысяч
+ * (thousands — floor/ceil/round, допустимые ТОЛЬКО внутри фрагментов с единицей «тыс»/«мың»).
  */
-function priceRepresentations(price: number): string[] {
-  const thousands = [Math.floor(price / 1000), Math.ceil(price / 1000), Math.round(price / 1000)];
-  const values = new Set<number>([price, ...thousands, ...thousands.map((t) => t * 1000)]);
-  return [...values].filter((value) => value > 0).map((value) => String(value));
+function priceRepresentationsSplit(price: number): { full: string[]; thousands: string[] } {
+  const thousands = [Math.floor(price / 1000), Math.ceil(price / 1000), Math.round(price / 1000)].filter(
+    (v) => v > 0,
+  );
+  const full = new Set<number>([price, ...thousands.map((t) => t * 1000)]);
+  return {
+    full: [...full].filter((v) => v > 0).map(String),
+    thousands: [...new Set(thousands)].map(String),
+  };
 }
 
-function priceGrounded(text: string, evidence: GroundingEvidence): boolean {
-  const prices = extractPrices(text);
-  if (prices.length === 0) return true;
+const GENERIC_KZ_NAME_WORDS = new Set([
+  'арналған',
+  'аппарат',
+  'аппараты',
+  'медициналық',
+  'ортопедиялық',
+  'электр',
+  'балалар',
+  'ересектер',
+  'қарсы',
+  'құрал',
+  'жүруге',
+]);
+
+function sentenceItemScore(item: CatalogEvidenceItem, lowerSentence: string): number {
+  const fullEntry = PRICE_CATALOG_BY_ID.get(item.id);
+  if (fullEntry?.excludeIfKeywords?.some((ex) => matchesWordPrefix(lowerSentence, ex))) {
+    return 0;
+  }
+  const keywords = fullEntry?.keywords ?? item.keywords ?? [];
+  let baseScore = 0;
+  for (const kw of keywords) {
+    const lowKw = kw.toLowerCase();
+    if (matchesWordPrefix(lowerSentence, lowKw)) {
+      baseScore += lowKw.length >= 6 ? 2 : 1;
+    }
+  }
+  if (baseScore === 0 && fullEntry?.nameKz) {
+    const kzWords = fullEntry.nameKz
+      .toLowerCase()
+      .split(/[^\p{L}\p{N}-]+/u)
+      .filter((w) => w.length >= 6 && !GENERIC_KZ_NAME_WORDS.has(w));
+    for (const w of kzWords) {
+      if (lowerSentence.includes(w.slice(0, 6))) {
+        baseScore += 1;
+      }
+    }
+  }
+  if (baseScore === 0) return 0;
+  let modScore = 0;
+  if (fullEntry?.modifiers) {
+    for (const mod of fullEntry.modifiers) {
+      if (matchesWordPrefix(lowerSentence, mod)) {
+        modScore += 2;
+      }
+    }
+  }
+  return baseScore + modScore;
+}
+
+function matchSentenceCatalogItems(
+  sentence: string,
+  pool: readonly CatalogEvidenceItem[],
+): CatalogEvidenceItem[] {
+  const lower = sentence.toLowerCase();
+  const scored = pool
+    .map((item) => ({ item, score: sentenceItemScore(item, lower) }))
+    .filter((row) => row.score > 0);
+  if (scored.length === 0) return [...pool];
+
+  const maxByFamily = new Map<string, number>();
+  for (const { item, score } of scored) {
+    const fullEntry = PRICE_CATALOG_BY_ID.get(item.id);
+    const fam = fullEntry?.family ?? item.id;
+    const prev = maxByFamily.get(fam) ?? 0;
+    if (score > prev) maxByFamily.set(fam, score);
+  }
+  return scored
+    .filter(({ item, score }) => {
+      const fullEntry = PRICE_CATALOG_BY_ID.get(item.id);
+      const fam = fullEntry?.family ?? item.id;
+      return score === maxByFamily.get(fam);
+    })
+    .map(({ item }) => item);
+}
+
+function collectAllowedSpecs(items: readonly CatalogEvidenceItem[]): {
+  full: Set<string>;
+  thousands: Set<string>;
+} {
+  const full = new Set<string>();
+  const thousands = new Set<string>();
+  for (const item of items) {
+    const specs = allowedPriceSpecsForEntry(item);
+    for (const n of specs.full) full.add(n);
+    for (const n of specs.thousands) thousands.add(n);
+  }
+  return { full, thousands };
+}
+
+function splitSentenceClauses(sentence: string): string[] {
+  const parts = sentence
+    .split(/[,;]+/u)
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0);
+  return parts.length > 0 ? parts : [sentence];
+}
+
+function priceGrounded(text: string, evidence: GroundingEvidence, query?: string): boolean {
+  const fragments = extractPriceFragments(text);
+  if (fragments.length === 0) return true;
+
+  if (hasCatalogModeEvidence(evidence)) {
+    if (evidence.catalogDisposition === 'rental_only') {
+      return false;
+    }
+    const pool = [...evidence.catalogMatches, ...evidence.catalogRelated];
+    const missingTerms = extractCatalogMissingTerms(evidence);
+
+    for (const sentence of splitSentences(text)) {
+      const sentFragments = extractPriceFragments(sentence);
+      if (sentFragments.length === 0) continue;
+
+      if (missingTerms.length > 0 && sentenceMentionsMissing(sentence.toLowerCase(), missingTerms)) {
+        return false;
+      }
+
+      const sentenceScored = pool
+        .map((item) => ({ item, score: sentenceItemScore(item, sentence.toLowerCase()) }))
+        .filter((row) => row.score > 0);
+      const sentenceItems =
+        sentenceScored.length > 0 ? matchSentenceCatalogItems(sentence, pool) : [...pool];
+
+      for (const clause of splitSentenceClauses(sentence)) {
+        const clauseFragments = extractPriceFragments(clause);
+        if (clauseFragments.length === 0) continue;
+
+        const clauseScored = pool
+          .map((item) => ({ item, score: sentenceItemScore(item, clause.toLowerCase()) }))
+          .filter((row) => row.score > 0);
+        const effectiveItems =
+          clauseScored.length > 0 ? matchSentenceCatalogItems(clause, pool) : sentenceItems;
+
+        // Если в предложении/клаузе с ценой явно упоминается позиция rental_only (напр. фотолампа
+        // от желтушки), блокируем цену, даже если в другом вызове check_availability была позиция
+        // с ценой (напр. трость).
+        const explicitRental =
+          clauseScored.length > 0
+            ? effectiveItems.some((item) => item.priceMode === 'rental_only')
+            : sentenceScored.length > 0 &&
+              sentenceItems.some((item) => item.priceMode === 'rental_only');
+        if (explicitRental) {
+          return false;
+        }
+
+        const allowed = collectAllowedSpecs(effectiveItems);
+        const fromItems = effectiveItems.filter((item) => item.priceMode === 'from');
+        const nonFromItems = effectiveItems.filter(
+          (item) => item.priceMode !== 'from' && item.priceMode !== 'rental_only',
+        );
+        const fromSpecs = collectAllowedSpecs(fromItems);
+        const nonFromSpecs = collectAllowedSpecs(nonFromItems);
+
+        for (const frag of clauseFragments) {
+          const targetSet = frag.isThousands ? allowed.thousands : allowed.full;
+          if (!frag.digits.every((d) => targetSet.has(d))) {
+            return false;
+          }
+          if (fromItems.length > 0) {
+            const fromSet = frag.isThousands ? fromSpecs.thousands : fromSpecs.full;
+            const nonFromSet = frag.isThousands ? nonFromSpecs.thousands : nonFromSpecs.full;
+            const isExclusiveFromPrice = frag.digits.some(
+              (d) => fromSet.has(d) && !nonFromSet.has(d),
+            );
+            if (isExclusiveFromPrice) {
+              if (frag.isClosedRange || !frag.hasOpenRangeMarker) {
+                return false;
+              }
+            }
+          }
+        }
+      }
+    }
+    return true;
+  }
+
   // Цена подтверждена 1С: запрошенный товар (availabilityResults), аналог (find_analog возвращает
   // только доступные аналоги с реальной ценой) или диапазон по категории (categoryPriceRange из
   // check_availability) — иначе гейт глушил бы легитимные «есть за N ₸» / «от X до Y тысяч» в фолбэк.
-  const allowed = new Set<string>([
-    ...evidence.availabilityResults
-      .filter((item) => item.available && item.qty > 0 && typeof item.price === 'number')
-      .flatMap((item) => priceRepresentations(item.price as number)),
-    ...evidence.analogResults
-      .filter((item) => item.available && typeof item.price === 'number')
-      .flatMap((item) => priceRepresentations(item.price as number)),
-    ...evidence.priceRanges
-      .filter((range) => range.count > 0)
-      .flatMap((range) => [...priceRepresentations(range.min), ...priceRepresentations(range.max)]),
-  ]);
-  return prices.every((price) => allowed.has(price));
+  const allowedFull = new Set<string>();
+  const allowedThousands = new Set<string>();
+  const addSplit = (price: number) => {
+    const split = priceRepresentationsSplit(price);
+    for (const n of split.full) allowedFull.add(n);
+    for (const n of split.thousands) allowedThousands.add(n);
+  };
+  for (const item of evidence.availabilityResults) {
+    if (item.available && item.qty > 0 && typeof item.price === 'number') {
+      addSplit(item.price);
+    }
+  }
+  for (const item of evidence.analogResults) {
+    if (item.available && typeof item.price === 'number') {
+      addSplit(item.price);
+    }
+  }
+  for (const range of evidence.priceRanges) {
+    if (range.count > 0) {
+      addSplit(range.min);
+      addSplit(range.max);
+    }
+  }
+
+  const queryIdentityOk =
+    !query ||
+    evidence.availabilityResults.every((item) => productIdentityMatches(query, item.name));
+  if (!queryIdentityOk && evidence.analogResults.length === 0) {
+    return false;
+  }
+  return fragments.every((frag) => {
+    const targetSet = frag.isThousands ? allowedThousands : allowedFull;
+    return frag.digits.every((d) => targetSet.has(d));
+  });
 }
 
 function containsAvailabilityClaim(text: string, intent: FactIntent): boolean {
@@ -862,7 +1484,7 @@ function availabilityGrounded(text: string, evidence: GroundingEvidence): boolea
 
 function containsBrandOrModel(text: string): boolean {
   KNOWN_BRAND_MODEL_RE.lastIndex = 0;
-  return KNOWN_BRAND_MODEL_RE.test(text);
+  return KNOWN_BRAND_MODEL_RE.test(text) || findExternalBrandsAndModels(text).length > 0;
 }
 
 function brandModelGrounded(text: string, evidence: GroundingEvidence): boolean {
@@ -928,17 +1550,59 @@ function contactGrounded(text: string, evidence: GroundingEvidence): boolean {
   return contacts.every((claim) => sourceNorm.includes(normalizeForEvidence(claim)));
 }
 
-function extractPrices(text: string): string[] {
-  const matches = text.match(PRICE_RE) ?? [];
-  // Из каждого матча извлекаем ВСЕ числовые группы отдельно: «от 60 до 70 тысяч» — это числа
-  // 60 и 70, а не склейка «6070». Пробелы-разделители тысяч внутри одного числа схлопываются.
-  const out: string[] = [];
-  for (const match of matches) {
-    const numbers = match.match(/\d[\d\s.,]*/gu) ?? [];
-    for (const raw of numbers) {
-      const digits = raw.replace(/[^\d]/gu, '');
-      if (digits.length > 0) out.push(digits);
-    }
+interface PriceFragment {
+  readonly matchText: string;
+  readonly index: number;
+  readonly digits: readonly string[];
+  readonly isThousands: boolean;
+  readonly isClosedRange: boolean;
+  readonly hasOpenRangeMarker: boolean;
+}
+
+const THOUSAND_UNIT_RE = /(?:тыс\p{L}*|мың)/iu;
+const CLOSED_RANGE_IN_MATCH_RE = /(?:до|дейін|[-–—])\s*\d/iu;
+const OPEN_PREFIX_RE = /(?:(?<![\p{L}])от|начина\p{L}*\s+(?:с|от)|бастала\p{L}*)\s*$/iu;
+const OPEN_SUFFIX_RE =
+  /(?:(?<![\p{L}])бастап(?![\p{L}])|(?<![\p{L}])бастала\p{L}*(?![\p{L}])|теңгеден|тенгеден)/iu;
+const CLOSED_SUFFIX_KZ_RE = /^\s*(?:\d[\d\s.,]*\s*)?(?:теңгеге|тенгеге)?\s*дейін(?![\p{L}])/iu;
+
+function extractPriceFragments(text: string): PriceFragment[] {
+  const out: PriceFragment[] = [];
+  PRICE_RE.lastIndex = 0;
+  for (const match of text.matchAll(PRICE_RE)) {
+    const matchText = match[0];
+    const index = match.index ?? 0;
+    const numbers = matchText.match(/\d[\d\s.,]*/gu) ?? [];
+    const digits = numbers
+      .map((raw) => raw.replace(/[^\d]/gu, ''))
+      .filter((d) => d.length > 0);
+    if (digits.length === 0) continue;
+
+    const rawPrefix = text.slice(Math.max(0, index - 30), index);
+    const clausePrefix = rawPrefix.slice(Math.max(rawPrefix.lastIndexOf(','), rawPrefix.lastIndexOf(';')) + 1);
+    const rawSuffix = text.slice(index + matchText.length, index + matchText.length + 30);
+    const commaIdx = rawSuffix.search(/[,;]/u);
+    const clauseSuffix = commaIdx >= 0 ? rawSuffix.slice(0, commaIdx) : rawSuffix;
+
+    const isThousands =
+      THOUSAND_UNIT_RE.test(matchText) || /^\s*(?:тыс\p{L}*|мың)(?![\p{L}])/iu.test(clauseSuffix);
+    const isClosedRange =
+      CLOSED_RANGE_IN_MATCH_RE.test(matchText) || CLOSED_SUFFIX_KZ_RE.test(clauseSuffix);
+    const hasOpenRangeMarker =
+      !isClosedRange &&
+      (OPEN_PREFIX_RE.test(clausePrefix) ||
+        OPEN_PREFIX_RE.test(matchText) ||
+        OPEN_SUFFIX_RE.test(matchText) ||
+        OPEN_SUFFIX_RE.test(clauseSuffix));
+
+    out.push({
+      matchText,
+      index,
+      digits,
+      isThousands,
+      isClosedRange,
+      hasOpenRangeMarker,
+    });
   }
   return out;
 }

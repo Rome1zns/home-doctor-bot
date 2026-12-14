@@ -57,7 +57,12 @@ import {
   mediaHandoffReply,
   type MediaHandoffCategory,
 } from './handoff.js';
-import { detectPriceHandoff, priceHandoffNote, priceHandoffReply } from './priceHandoff.js';
+import {
+  detectCatalogConsultantHandoff,
+  detectPriceHandoff,
+  priceHandoffNote,
+  priceHandoffReply,
+} from './priceHandoff.js';
 import { recognizeMedia, type MediaRecognitionResult } from './vision.js';
 import nodeProcess from 'node:process';
 import {
@@ -168,7 +173,10 @@ function voiceFallback(language: Language): string {
 
 /** Мягкий ответ при сбое обработки: не молчим, передаём консультанту (без стоп-слов клиенту). */
 function agentFailureFallback(language: Language): string {
-  return "";
+  if (language === 'kz') {
+    return 'Кешіріңіз, техникалық кідіріс орын алды. Сұрағыңызды консультантымызға жеткіземін — ол сізбен жақын арада хабарласады.';
+  }
+  return 'Извините, возникла техническая заминка. Передаю ваш вопрос нашему консультанту — он свяжется с вами в ближайшее время.';
 }
 
 interface ResolvedRefs {
@@ -441,9 +449,8 @@ export function createOrchestrator(deps: OrchestratorDeps): MessageOrchestrator 
     log.info('recovery: найден осиротевший входящий хвост, запускаем flush', {
       entries: recovered.entries.length,
     });
-    await runExclusive(key, () =>
-      flushBatch({ context, entries: recovered.entries, firstAt: recovered.firstAt }),
-    );
+    // flushBatch сам сериализуется через runExclusive(key) — повторный runExclusive здесь приводил к дедлоку.
+    await flushBatch({ context, entries: recovered.entries, firstAt: recovered.firstAt });
     return true;
   }
 
@@ -531,7 +538,7 @@ export function createOrchestrator(deps: OrchestratorDeps): MessageOrchestrator 
     log: Logger,
   ): Promise<void> {
     try {
-      // await deps.channel.sendText(from, sanitizeClientReply(agentFailureFallback(language), language));
+      await deps.channel.sendText(from, sanitizeClientReply(agentFailureFallback(language), language));
     } catch (sendError) {
       log.error('не удалось отправить мягкий фолбэк клиенту', { error: sendError });
     }
@@ -603,8 +610,14 @@ export function createOrchestrator(deps: OrchestratorDeps): MessageOrchestrator 
         context,
       });
 
-      // priceHandoff отключен в автономном режиме
-      let reply = sanitizeClientReply(result.reply ?? '', p.language);
+      const priceHandoff = detectPriceHandoff(p.userMessage, result.toolInvocations);
+      const catalogHandoff = priceHandoff
+        ? null
+        : detectCatalogConsultantHandoff(result.toolInvocations);
+
+      let reply = priceHandoff
+        ? priceHandoffReply(p.language)
+        : sanitizeClientReply(result.reply ?? '', p.language);
       // Инвариант раздела 25: на выходе клиенту НЕ должно остаться запрещённой возрастной лексики
       // (подросток/несовершеннолетний/тинейджер). sanitizeClientReply уже детерминированно её
       // заменяет — это финальная страховка от регрессий: уцелела → безопасный фолбэк, не отправляем.
@@ -616,7 +629,7 @@ export function createOrchestrator(deps: OrchestratorDeps): MessageOrchestrator 
         p.log.warn('агент вернул пустой ответ — мягкий фолбэк и эскалация', {
           tools: result.toolInvocations.length,
         });
-        reply = p.language === 'kz' ? 'Қайырлы күн! Сізге қалай көмектесе аламын?' : 'Здравствуйте! Чем я могу вам помочь?';
+        await softFailToClient(p.from, p.conversationId, p.clientName, p.language, p.log);
         return;
       }
       // Диалог мог быть передан консультанту (фото) уже после старта прогона — не отвечаем поверх.
@@ -688,6 +701,34 @@ export function createOrchestrator(deps: OrchestratorDeps): MessageOrchestrator 
         p.log.error('ответ отправлен, но не записан — без повторного фолбэка', { error: appendError });
       }
       p.log.info('ответ отправлен', { tools: result.toolInvocations.length, length: reply.length });
+
+      if (priceHandoff || catalogHandoff) {
+        try {
+          const note = priceHandoff
+            ? priceHandoffNote(priceHandoff.subject)
+            : `Клиент спрашивает «${catalogHandoff!.subject}» (${catalogHandoff!.disposition}) — требуется уточнение модели/наличия/аренды консультантом.`;
+          await deps.escalation.escalate({
+            conversationId: p.conversationId,
+            reason: 'out_of_scope',
+            note,
+            context: {
+              phone: p.from,
+              clientName: p.clientName ?? undefined,
+              interest: priceHandoff?.subject ?? catalogHandoff?.subject,
+              question: note,
+              channel: p.channel,
+            },
+          });
+          p.log.info('диалог передан консультанту (прайс/модель/аренда)', {
+            disposition: catalogHandoff?.disposition ?? 'price_missing',
+            subject: priceHandoff?.subject ?? catalogHandoff?.subject,
+          });
+        } catch (escalateErr) {
+          p.log.warn('не удалось выполнить эскалацию после ответа по прайсу/модели', {
+            error: escalateErr,
+          });
+        }
+      }
     } catch (error) {
       p.log.error('generateAndSend: сбой конвейера — мягкий фолбэк и эскалация консультанту', {
         error,
@@ -1404,7 +1445,7 @@ export function createOrchestrator(deps: OrchestratorDeps): MessageOrchestrator 
         await softFailToClient(message.from, conversationId, clientName, detectLanguage(message.text), log);
       } else {
         try {
-          // await deps.channel.sendText(message.from, agentFailureFallback(detectLanguage(message.text)));
+          await deps.channel.sendText(message.from, agentFailureFallback(detectLanguage(message.text)));
         } catch (sendError) {
           log.error('не удалось отправить мягкий фолбэк клиенту', { error: sendError });
         }
