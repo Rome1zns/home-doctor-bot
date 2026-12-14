@@ -96,12 +96,12 @@ export interface AppConfig {
   };
 
   /**
-   * Instagram Direct: respond.io или UChat (переключается через MESSAGING_PROVIDER=respond|uchat).
+   * Instagram Direct: respond.io, UChat или ChatPlace (переключается через MESSAGING_PROVIDER=respond|uchat|chatplace).
    * Без токена/канала адаптер не стартует, но WhatsApp в том же процессе продолжает работать.
    */
   instagram: {
     enabled: boolean;
-    provider: 'respond' | 'uchat';
+    provider: 'respond' | 'uchat' | 'chatplace';
     apiToken: string | null;
     channelId: number | null;
     /** Секрет в пути вебхука: /webhook/instagram/<secret>. null — путь без секрета. */
@@ -111,6 +111,12 @@ export interface AppConfig {
     uchat: {
       apiToken: string | null;
       baseUrl: string;
+      webhookSecret: string | null;
+    };
+    chatplace: {
+      apiToken: string | null;
+      mcpUrl: string;
+      botId: string | null;
       webhookSecret: string | null;
     };
   };
@@ -276,7 +282,7 @@ const rawEnvSchema = z.object({
   META_VERIFY_TOKEN: z.string().default(''),
 
   INSTAGRAM_ENABLED: boolFromEnv(true),
-  MESSAGING_PROVIDER: z.enum(['respond', 'uchat']).default('respond'),
+  MESSAGING_PROVIDER: z.enum(['respond', 'uchat', 'chatplace']).default('respond'),
   RESPOND_IO_API_TOKEN: z.string().default(''),
   RESPOND_IO_CHANNEL_ID: z.string().default(''),
   RESPOND_IO_WEBHOOK_SECRET: z.string().default(''),
@@ -284,6 +290,10 @@ const rawEnvSchema = z.object({
   UCHAT_API_TOKEN: z.string().default(''),
   UCHAT_BASE_URL: z.string().url().default('https://www.uchat.com.au/api'),
   UCHAT_WEBHOOK_SECRET: z.string().default(''),
+  CHATPLACE_API_TOKEN: z.string().default(''),
+  CHATPLACE_MCP_URL: z.string().url().default('https://mcp.chatplace.io/mcp'),
+  CHATPLACE_BOT_ID: z.string().default(''),
+  CHATPLACE_WEBHOOK_SECRET: z.string().default(''),
 
   MANAGER_WHATSAPP: z.string().default(''),
   MANAGER_TIMEZONE: z.string().min(1).default('Asia/Almaty'),
@@ -421,6 +431,12 @@ function toConfig(env: RawEnv): AppConfig {
         apiToken: emptyToNull(env.UCHAT_API_TOKEN),
         baseUrl: env.UCHAT_BASE_URL.replace(/\/+$/, ''),
         webhookSecret: emptyToNull(env.UCHAT_WEBHOOK_SECRET),
+      },
+      chatplace: {
+        apiToken: emptyToNull(env.CHATPLACE_API_TOKEN),
+        mcpUrl: env.CHATPLACE_MCP_URL.replace(/\/+$/, ''),
+        botId: emptyToNull(env.CHATPLACE_BOT_ID),
+        webhookSecret: emptyToNull(env.CHATPLACE_WEBHOOK_SECRET),
       },
     },
     manager: {

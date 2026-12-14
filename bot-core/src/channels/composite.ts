@@ -133,9 +133,24 @@ export function createCompositeAdapter(deps: CompositeAdapterDeps): ChannelAdapt
     },
   };
 
-  // Проброс поддержки onManagerMessage от Baileys (для функции автопаузы при ответе оператора)
-  if ('onManagerMessage' in deps.baileys) {
-    (adapter as any).onManagerMessage = (deps.baileys as any).onManagerMessage.bind(deps.baileys);
+  // Проброс поддержки голосового ответа по адресату (ChatPlace отвечает только текстом).
+  (adapter as any).supportsVoice = (to: string): boolean => {
+    if (isWhatsAppDestination(to)) {
+      return Boolean(deps.baileys.sendVoice);
+    }
+    return Boolean(deps.instagram.sendVoice);
+  };
+
+  // Проброс поддержки onManagerMessage с обоих каналов (для автопаузы при ответе оператора).
+  if ('onManagerMessage' in deps.baileys || 'onManagerMessage' in deps.instagram) {
+    (adapter as any).onManagerMessage = (next: (event: unknown) => Promise<void> | void) => {
+      if ('onManagerMessage' in deps.baileys && typeof (deps.baileys as any).onManagerMessage === 'function') {
+        (deps.baileys as any).onManagerMessage(next);
+      }
+      if ('onManagerMessage' in deps.instagram && typeof (deps.instagram as any).onManagerMessage === 'function') {
+        (deps.instagram as any).onManagerMessage(next);
+      }
+    };
   }
 
   // Проброс getContactInfo: WhatsApp → Baileys, Instagram → UChat/Instagram adapter

@@ -22,6 +22,7 @@ import type {
 } from '../domain/index.js';
 import { verifyMetaSignature } from '../ingress/verifySignature.js';
 import { getCloudInboundHandler } from '../channels/cloudWebhookBus.js';
+import { getChatPlaceInboundHandler } from '../channels/chatplaceWebhookBus.js';
 import { getInstagramInboundHandler } from '../channels/instagramWebhookBus.js';
 import { getUChatInboundHandler } from '../channels/uchatWebhookBus.js';
 import { getSupabase } from '../db/client.js';
@@ -291,6 +292,47 @@ export function createAdminServer(deps: AdminServerDeps): AdminServer {
       log.debug('вебхук получен, но канал whatsapp_cloud не активен');
     }
   });
+
+  // ── POST /webhook/instagram/chatplace[/:token] — вебхук ChatPlace (Instagram Direct) ──
+  // ВАЖНО: регистрируем ДО /webhook/instagram/:token, иначе параметрический маршрут respond.io
+  // перехватит /webhook/instagram/chatplace как token="chatplace".
+  const handleChatPlaceWebhook = async (ctx: RouteContext) => {
+    const secret = config.instagram?.chatplace?.webhookSecret;
+    const provided =
+      headerValue(ctx.req.headers, 'x-webhook-secret') ??
+      headerValue(ctx.req.headers, 'authorization')?.replace(/^Bearer\s+/i, '') ??
+      ctx.params['token'] ??
+      ctx.url.searchParams.get('secret') ??
+      '';
+    if (!secret || !provided || !safeEqual(provided, secret)) {
+      log.warn('вебхук chatplace: неверный или отсутствующий секрет');
+      sendJson(ctx.res, 401, { error: 'unauthorized' });
+      return;
+    }
+
+    let payload: any;
+    try {
+      payload = ctx.body.length > 0 ? JSON.parse(ctx.body.toString('utf8')) : {};
+    } catch {
+      sendJson(ctx.res, 400, { error: 'invalid_json' });
+      return;
+    }
+
+    sendJson(ctx.res, 200, { ok: true, received: true });
+
+    const inbound = getChatPlaceInboundHandler();
+    if (inbound) {
+      const task = Promise.resolve(inbound(payload)).catch((error: unknown) =>
+        log.error('ошибка обработки chatplace вебхука', { error }),
+      );
+      coreHttpServer.track(task);
+    } else {
+      log.warn('вебхук chatplace получен, но обработчик не зарегистрирован');
+    }
+  };
+
+  coreHttpServer.register('POST', '/webhook/instagram/chatplace', handleChatPlaceWebhook);
+  coreHttpServer.register('POST', '/webhook/instagram/chatplace/:token', handleChatPlaceWebhook);
 
   // ── POST /webhook/instagram[/:token] — вебхук respond.io (Instagram Direct) ──
   // respond.io отключает вебхук после 30 ошибок за 30 минут и ждёт 200 не дольше 5 с: отвечаем

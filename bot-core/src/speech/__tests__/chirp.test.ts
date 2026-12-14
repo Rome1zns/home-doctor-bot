@@ -62,6 +62,7 @@ function makeConfig(): AppConfig {
       webhookSecret: null,
       pollIntervalMs: 0,
       uchat: { apiToken: null, baseUrl: 'https://www.uchat.com.au/api', webhookSecret: null },
+      chatplace: { apiToken: null, mcpUrl: 'https://mcp.chatplace.io/mcp', botId: null, webhookSecret: null },
     },
     manager: {
       whatsapp: null,

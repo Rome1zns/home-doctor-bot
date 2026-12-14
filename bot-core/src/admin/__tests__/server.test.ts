@@ -16,6 +16,7 @@ import type {
 import { createAdminServer } from '../server.js';
 import { coreHttpServer } from '../coreHttpServer.js';
 import { setCloudInboundHandler } from '../../channels/cloudWebhookBus.js';
+import { setChatPlaceInboundHandler } from '../../channels/chatplaceWebhookBus.js';
 import { setUChatInboundHandler } from '../../channels/uchatWebhookBus.js';
 
 const PORT = 38421;
@@ -24,6 +25,7 @@ const ADMIN_KEY = 'secret-admin-key';
 const VERIFY_TOKEN = 'meta-verify-token';
 const APP_SECRET = 'meta-app-secret';
 const UCHAT_WEBHOOK_SECRET = 'uchat-webhook-secret';
+const CHATPLACE_WEBHOOK_SECRET = 'chatplace-webhook-secret';
 
 // conversation_id — UUID-колонка в БД; роуты валидируют формат до запроса. Валидные UUID для тестов.
 const CV_1 = '11111111-1111-4111-8111-111111111111';
@@ -67,6 +69,12 @@ function makeConfig(): AppConfig {
         apiToken: 'uchat-token',
         baseUrl: 'https://www.uchat.com.au/api',
         webhookSecret: UCHAT_WEBHOOK_SECRET,
+      },
+      chatplace: {
+        apiToken: 'chatplace-token',
+        mcpUrl: 'https://mcp.chatplace.io/mcp',
+        botId: 'bot-1',
+        webhookSecret: CHATPLACE_WEBHOOK_SECRET,
       },
     },
   } as unknown as AppConfig;
@@ -466,6 +474,69 @@ describe('AdminServer — POST /webhooks/uchat', () => {
     expect(received).toHaveLength(1);
     expect(received[0]).toMatchObject({ user_ns: 'f1u2', last_input_text: 'Здравствуйте' });
     setUChatInboundHandler(null);
+  });
+});
+
+describe('AdminServer — POST /webhook/instagram/chatplace', () => {
+  it('без секрета X-Webhook-Secret или с неверным секретом → 401 (не перехватывается /webhook/instagram/:token)', async () => {
+    const resNoSecret = await fetch(`${BASE}/webhook/instagram/chatplace`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ clientId: 'cp-1' }),
+    });
+    expect(resNoSecret.status).toBe(401);
+
+    const resWrongSecret = await fetch(`${BASE}/webhook/instagram/chatplace`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-webhook-secret': 'wrong-secret' },
+      body: JSON.stringify({ clientId: 'cp-1' }),
+    });
+    expect(resWrongSecret.status).toBe(401);
+  });
+
+  it('невалидный JSON при валидном секрете → 400', async () => {
+    const res = await fetch(`${BASE}/webhook/instagram/chatplace`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-webhook-secret': CHATPLACE_WEBHOOK_SECRET,
+      },
+      body: '{bad',
+    });
+    expect(res.status).toBe(400);
+  });
+
+  it('валидный секрет в заголовке и в пути /:token → 200 и вызов ChatPlace inbound handler', async () => {
+    const received: unknown[] = [];
+    setChatPlaceInboundHandler((payload) => {
+      received.push(payload);
+    });
+
+    const resHeader = await fetch(`${BASE}/webhook/instagram/chatplace`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-webhook-secret': CHATPLACE_WEBHOOK_SECRET,
+      },
+      body: JSON.stringify({ clientId: 'cp-2', username: 'test_user' }),
+    });
+    expect(resHeader.status).toBe(200);
+
+    const resPath = await fetch(
+      `${BASE}/webhook/instagram/chatplace/${CHATPLACE_WEBHOOK_SECRET}`,
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ clientId: 'cp-3', fullName: 'Алия' }),
+      },
+    );
+    expect(resPath.status).toBe(200);
+
+    await new Promise((r) => setTimeout(r, 20));
+    expect(received).toHaveLength(2);
+    expect(received[0]).toMatchObject({ clientId: 'cp-2', username: 'test_user' });
+    expect(received[1]).toMatchObject({ clientId: 'cp-3', fullName: 'Алия' });
+    setChatPlaceInboundHandler(null);
   });
 });
 

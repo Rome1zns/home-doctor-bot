@@ -1,6 +1,7 @@
 // InstagramAdapter — переключатель транспорта Instagram Direct:
-//   MESSAGING_PROVIDER=uchat   -> UChat REST API + webhook POST /webhooks/uchat
-//   MESSAGING_PROVIDER=respond -> respond.io Developer API v2 (дефолт до завершения миграции)
+//   MESSAGING_PROVIDER=chatplace -> ChatPlace MCP + webhook POST /webhook/instagram/chatplace
+//   MESSAGING_PROVIDER=uchat     -> UChat REST API + webhook POST /webhooks/uchat
+//   MESSAGING_PROVIDER=respond   -> respond.io Developer API v2 (дефолт до завершения миграции)
 
 import { promises as fsp } from 'node:fs';
 import path from 'node:path';
@@ -21,6 +22,7 @@ import {
   setInstagramInboundHandler,
   type InstagramInboundPayload,
 } from './instagramWebhookBus.js';
+import { createChatPlaceInstagramAdapter } from './chatplace.js';
 import { createRespondIoClient, type RespondIoMessage } from './respondIoClient.js';
 import { createUChatInstagramAdapter } from './uchat.js';
 
@@ -47,6 +49,9 @@ function parseContactId(to: string): number {
 }
 
 export function createInstagramAdapter(deps: InstagramAdapterDeps): ChannelAdapter {
+  if (deps.config.instagram.provider === 'chatplace') {
+    return createChatPlaceInstagramAdapter(deps);
+  }
   if (deps.config.instagram.provider === 'uchat') {
     return createUChatInstagramAdapter(deps);
   }

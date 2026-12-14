@@ -651,7 +651,9 @@ export function createOrchestrator(deps: OrchestratorDeps): MessageOrchestrator 
         hasSendVoice: Boolean(deps.channel.sendVoice),
         from: p.from,
       });
-      if (currentFormat === 'audio' && deps.channel.sendVoice) {
+      const channelSupportsVoice =
+        (deps.channel as { supportsVoice?: (to: string) => boolean }).supportsVoice?.(p.from) ?? true;
+      if (currentFormat === 'audio' && deps.channel.sendVoice && channelSupportsVoice) {
         try {
           const ttsVoice =
             deps.config?.speech?.ttsVoice || nodeProcess.env.TTS_VOICE || 'gemini-echo';
@@ -1308,7 +1310,9 @@ export function createOrchestrator(deps: OrchestratorDeps): MessageOrchestrator 
               setDialogFormat([message.from, conversationId, refs.clientId, refs.clientPhone ?? ''], 'audio');
               replyText = buildFormatSetReply('audio', transcribed.language);
               let voiceSent = false;
-              if (deps.channel.sendVoice) {
+              const supportsVoice =
+                (deps.channel as { supportsVoice?: (to: string) => boolean }).supportsVoice?.(message.from) ?? true;
+              if (deps.channel.sendVoice && supportsVoice) {
                 try {
                   const ttsVoice =
                     deps.config?.speech?.ttsVoice || nodeProcess.env.TTS_VOICE || 'gemini-echo';
@@ -1384,7 +1388,9 @@ export function createOrchestrator(deps: OrchestratorDeps): MessageOrchestrator 
               setDialogFormat([message.from, conversationId, refs.clientId, refs.clientPhone ?? ''], 'audio');
               replyText = buildFormatSetReply('audio', language);
               let voiceSent = false;
-              if (deps.channel.sendVoice) {
+              const supportsVoice =
+                (deps.channel as { supportsVoice?: (to: string) => boolean }).supportsVoice?.(message.from) ?? true;
+              if (deps.channel.sendVoice && supportsVoice) {
                 try {
                   const ttsVoice =
                     deps.config?.speech?.ttsVoice || nodeProcess.env.TTS_VOICE || 'gemini-echo';
