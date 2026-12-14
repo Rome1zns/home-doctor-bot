@@ -664,14 +664,26 @@ export function createEscalationService(deps: EscalationServiceDeps): Escalation
     input: EscalateInput,
   ): Promise<IsoDateString | null> {
     const recipients = await resolveEscalationRecipients(db, deps.config, log);
-    const botPhone = normalizePhoneDigits((deps.channel as any).getBotPhone?.() ?? deps.config.manager.whatsapp);
-    const validRecipients = recipients.filter((to) => to !== botPhone);
+    const botPhone = normalizePhoneDigits(
+      (deps.channel as { getBotPhone?: () => string | undefined }).getBotPhone?.(),
+    );
+    const validRecipients = botPhone ? recipients.filter((to) => to !== botPhone) : recipients;
 
     if (validRecipients.length === 0) {
       log.warn('эскалация: получатели не заданы — отправка пропущена', {
         conversationId: escalation.conversationId,
       });
       return null;
+    }
+
+    const clientDigits =
+      normalizePhoneDigits(strField(input.context?.['clientPhone'])) ??
+      normalizePhoneDigits(strField(input.context?.['phone']));
+    if (clientDigits && validRecipients.includes(clientDigits)) {
+      log.warn('[SELF_ESCALATION_DETECTED] телефон клиента совпадает с номером консультанта', {
+        conversationId: escalation.conversationId,
+        clientPhone: clientDigits,
+      });
     }
 
     const message = buildManagerMessage(input, deps.channel, deps.config.channel);

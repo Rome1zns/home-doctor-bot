@@ -4,7 +4,7 @@
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SupabaseClient } from '@supabase/supabase-js';
-import { createLogger } from '../../config/logger.js';
+import { createLogger, type Logger } from '../../config/logger.js';
 import type { AppConfig } from '../../config/env.js';
 import type { ChannelAdapter, ConversationService } from '../../domain/index.js';
 import { getSupabase } from '../../db/client.js';

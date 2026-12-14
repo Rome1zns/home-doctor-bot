@@ -18,6 +18,13 @@ function makeConfig(): AppConfig {
     llm: { provider: 'openai' },
     speech: {
       provider: 'google',
+      ttsProvider: 'gemini',
+      ttsModel: 'google/gemini-flash-tts',
+      ttsVoice: 'gemini-echo',
+      voiceTextDuplication: false,
+      geminiApiKey: null,
+      geminiTtsVoice: 'Puck',
+      openrouterTtsVoice: 'echo',
       google: {
         projectId: 'project-277e9cfc-dc8b-4f8f-896',
         location: 'us-central1',
@@ -47,6 +54,15 @@ function makeConfig(): AppConfig {
     channel: 'baileys',
     baileys: { sessionPath: './auth', whitelist: [] },
     whatsappCloud: { token: null, phoneNumberId: null, metaAppSecret: null, metaVerifyToken: null },
+    instagram: {
+      enabled: false,
+      provider: 'respond',
+      apiToken: null,
+      channelId: null,
+      webhookSecret: null,
+      pollIntervalMs: 0,
+      uchat: { apiToken: null, baseUrl: 'https://www.uchat.com.au/api', webhookSecret: null },
+    },
     manager: {
       whatsapp: null,
       timezone: 'Asia/Almaty',

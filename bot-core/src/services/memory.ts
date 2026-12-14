@@ -425,13 +425,14 @@ export function createMemoryService(deps: MemoryServiceDeps): MemoryService {
       const saved = scrubMessage(mapMessage(data));
 
       // Сворачивание — best-effort: уже сохранённое сообщение не должно теряться из-за сбоя сводки.
-      // Запускаем асинхронно без блокировки входящей очереди (non-blocking fire-and-forget).
-      void maybeSummarize(conversationId).catch((summarizeErr) => {
+      try {
+        await maybeSummarize(conversationId);
+      } catch (summarizeErr) {
         log.warn('сворачивание памяти не выполнено (сообщение сохранено)', {
           conversationId,
           error: summarizeErr,
         });
-      });
+      }
 
       return saved;
     },

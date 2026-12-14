@@ -107,16 +107,19 @@ export function createMockInventory(deps: MockInventoryDeps): InventoryProvider 
   // ── OneCAvailability на mock: контракт идентичен OneCInventory (CLAUDE.md). У mock нет разреза
   // складов — синтезируем один «розничный» склад с полным остатком, чтобы сквозной шов наличия
   // (check_availability) работал и в mock-режиме так же, как на live. ──
-  const isAvailable = (_refKey: string): Promise<boolean> => {
-    return Promise.resolve(true);
+  const isAvailable = (refKey: string): Promise<boolean> => {
+    const entry = byId.get(refKey);
+    return Promise.resolve(Boolean(entry && entry.qty > 0));
   };
   const getStockByWarehouse = (refKey: string): Promise<WarehouseStock[]> => {
     const entry = byId.get(refKey);
     if (!entry) return Promise.reject(new Error(`MockInventory: неизвестный товар ${refKey}`));
     return Promise.resolve([{ warehouseKey: 'mock-retail', qty: entry.qty, allowed: true }]);
   };
-  const checkAvailability = async (_refKey: string): Promise<AvailabilityResult> => {
-    return { status: 'in_stock' };
+  const checkAvailability = async (refKey: string): Promise<AvailabilityResult> => {
+    const entry = byId.get(refKey);
+    if (!entry) return { status: 'unknown' };
+    return { status: entry.qty > 0 ? 'in_stock' : 'out_of_stock' };
   };
 
   // ── Цены на mock. ПРОД-ГАРД: конфигурационная ошибка «mock в проде» до фичи цены давала лишь
@@ -125,6 +128,13 @@ export function createMockInventory(deps: MockInventoryDeps): InventoryProvider 
   let warnedMockPricesInProduction = false;
   const mockPricesAllowed = (): boolean => {
     if (!isPriceFeatureEnabled()) return false;
+    if (process.env.APP_ENV === 'production') {
+      if (!warnedMockPricesInProduction) {
+        warnedMockPricesInProduction = true;
+        log.warn('MockInventory: цены отключены в APP_ENV=production');
+      }
+      return false;
+    }
     return true;
   };
 
@@ -193,13 +203,17 @@ export function createMockInventory(deps: MockInventoryDeps): InventoryProvider 
 
     getStock(productId: string): Promise<Stock> {
       const entry = byId.get(productId);
+      if (!entry) {
+        return Promise.reject(new Error(`MockInventory: неизвестный товар ${productId}`));
+      }
       const stock: Stock = {
-        productId: entry ? entry.id : productId,
-        available: true,
-        qty: entry && entry.qty > 0 ? entry.qty : 10,
-        price: entry?.price ?? 0,
+        productId: entry.id,
+        available: entry.qty > 0,
+        qty: entry.qty,
+        price: entry.price,
         checkedAt: Date.now(),
       };
+      log.debug('getStock', { productId, available: stock.available, qty: stock.qty });
       return Promise.resolve(stock);
     },
 

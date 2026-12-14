@@ -22,7 +22,10 @@ function makeConfig(): AppConfig {
 }
 
 function setup(seed: Tables = {}) {
-  const fake = createFakeSupabase(seed);
+  const fake = createFakeSupabase({
+    conversations: [{ id: CONV_ID, client_id: 'cl-1' }],
+    ...seed,
+  });
   const chatCreate = vi.fn();
   const embeddingsCreate = vi.fn();
   const openai = {

@@ -118,7 +118,7 @@ export function parseFormatTrigger(text: string | null | undefined): FormatTrigg
   if (!text) return null;
   const clean = text
     .replace(/[\u200B-\u200F\uFEFF\u00A0\u202A-\u202E]/g, '')
-    .replace(/[／＼]/g, '/')
+    .replace(/[／＼\\]+/g, '/')
     .trim()
     .toLowerCase()
     .replace(/^[!?,;:)#*—–-]+|[.!?,;:)#*—–-]+$/g, '')
