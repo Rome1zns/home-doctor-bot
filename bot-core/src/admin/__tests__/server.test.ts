@@ -532,10 +532,21 @@ describe('AdminServer — POST /webhook/instagram/chatplace', () => {
     );
     expect(resPath.status).toBe(200);
 
+    const resForm = await fetch(
+      `${BASE}/webhook/instagram/chatplace/${CHATPLACE_WEBHOOK_SECRET}`,
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/x-www-form-urlencoded' },
+        body: 'clientId=cp-4&username=form_user',
+      },
+    );
+    expect(resForm.status).toBe(200);
+
     await new Promise((r) => setTimeout(r, 20));
-    expect(received).toHaveLength(2);
+    expect(received).toHaveLength(3);
     expect(received[0]).toMatchObject({ clientId: 'cp-2', username: 'test_user' });
     expect(received[1]).toMatchObject({ clientId: 'cp-3', fullName: 'Алия' });
+    expect(received[2]).toMatchObject({ clientId: 'cp-4', username: 'form_user' });
     setChatPlaceInboundHandler(null);
   });
 });

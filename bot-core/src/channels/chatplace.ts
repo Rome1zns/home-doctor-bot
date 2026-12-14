@@ -416,7 +416,12 @@ export function createChatPlaceInstagramAdapter(
             raw: payload,
           });
         } else {
-          log.debug('chatplace inbound: новых сообщений в chats_messages нет', { clientId, chatId: rec.chatId });
+          log.info('chatplace inbound: новых сообщений в chats_messages нет', {
+            clientId,
+            chatId: rec.chatId,
+            fetchedCount: rawMessages.length,
+            lastSeenMsgId: rec.lastSeenMsgId ?? null,
+          });
         }
         return;
       }
@@ -429,6 +434,11 @@ export function createChatPlaceInstagramAdapter(
             log.debug('chatplace: эхо собственного ответа бота пропущено', { clientId, msgId: msg.id });
             continue;
           }
+          log.info('chatplace: обнаружен ручной ответ оператора в чате', {
+            clientId,
+            msgId: msg.id,
+            side: msg.side ?? 'unknown',
+          });
           if (managerHandler) {
             try {
               await managerHandler({

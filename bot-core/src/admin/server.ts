@@ -310,13 +310,38 @@ export function createAdminServer(deps: AdminServerDeps): AdminServer {
       return;
     }
 
+    const rawBody = ctx.body.toString('utf8');
+    const contentType = (headerValue(ctx.req.headers, 'content-type') ?? '').toLowerCase();
     let payload: any;
     try {
-      payload = ctx.body.length > 0 ? JSON.parse(ctx.body.toString('utf8')) : {};
+      if (ctx.body.length === 0) {
+        payload = {};
+      } else if (contentType.includes('application/x-www-form-urlencoded')) {
+        payload = Object.fromEntries(new URLSearchParams(rawBody).entries());
+      } else {
+        payload = JSON.parse(rawBody);
+      }
     } catch {
+      log.warn('вебхук chatplace: невалидное тело запроса', {
+        contentType,
+        bodyPreview: rawBody.slice(0, 300),
+      });
       sendJson(ctx.res, 400, { error: 'invalid_json' });
       return;
     }
+
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+      payload = {};
+    }
+    const queryClientId = ctx.url.searchParams.get('clientId') ?? ctx.url.searchParams.get('client_id');
+    if (queryClientId && !payload.clientId && !payload.client_id) {
+      payload.clientId = queryClientId;
+    }
+
+    log.info('вебхук chatplace: запрос принят', {
+      clientId: payload.clientId ?? payload.client_id ?? null,
+      keys: Object.keys(payload),
+    });
 
     sendJson(ctx.res, 200, { ok: true, received: true });
 
@@ -385,13 +410,38 @@ export function createAdminServer(deps: AdminServerDeps): AdminServer {
       }
     }
 
+    const rawBody = ctx.body.toString('utf8');
+    const contentType = (headerValue(ctx.req.headers, 'content-type') ?? '').toLowerCase();
     let payload: any;
     try {
-      payload = ctx.body.length > 0 ? JSON.parse(ctx.body.toString('utf8')) : {};
+      if (ctx.body.length === 0) {
+        payload = {};
+      } else if (contentType.includes('application/x-www-form-urlencoded')) {
+        payload = Object.fromEntries(new URLSearchParams(rawBody).entries());
+      } else {
+        payload = JSON.parse(rawBody);
+      }
     } catch {
+      log.warn('вебхук chatplace: невалидное тело запроса', {
+        contentType,
+        bodyPreview: rawBody.slice(0, 300),
+      });
       sendJson(ctx.res, 400, { error: 'invalid_json' });
       return;
     }
+
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+      payload = {};
+    }
+    const queryClientId = ctx.url.searchParams.get('clientId') ?? ctx.url.searchParams.get('client_id');
+    if (queryClientId && !payload.clientId && !payload.client_id) {
+      payload.clientId = queryClientId;
+    }
+
+    log.info('вебхук chatplace: запрос принят', {
+      clientId: payload.clientId ?? payload.client_id ?? null,
+      keys: Object.keys(payload),
+    });
 
     sendJson(ctx.res, 200, { ok: true, received: true });
 
