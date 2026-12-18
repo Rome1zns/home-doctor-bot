@@ -1,0 +1,31 @@
+# Зависимости (ставятся изолированно внутри crm-dashboard, чтобы не трогать корневой lock)
+/node_modules
+/.pnp
+.pnp.js
+
+# Next.js
+/.next/
+/out/
+next-env.d.ts
+
+# Сборка/кэш
+/build
+*.tsbuildinfo
+
+# Локальные секреты
+.env
+.env*.local
+
+# Логи
+*.log
+npm-debug.log*
+
+# ОС
+.DS_Store
+.vercel
+
+# Cloudflare / OpenNext
+/.open-next/
+.wrangler/
+.dev.vars
+.dev.vars.*

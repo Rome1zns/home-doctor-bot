@@ -1,0 +1,28 @@
+{
+  "name": "@domashniy-doktor/crm-dashboard",
+  "version": "0.1.0",
+  "private": true,
+  "description": "CRM-дашборд (Next.js на Vercel): обращения, воронка, конверсия, каналы, эскалации, кнопка вкл/выкл бота.",
+  "scripts": {
+    "dev": "next dev -p 6012",
+    "build": "next build",
+    "start": "next start -p 6012",
+    "lint": "next lint",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@supabase/supabase-js": "^2.47.10",
+    "next": "^15.5.4",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "zod": "^3.24.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.2",
+    "@types/react": "^19.0.2",
+    "@types/react-dom": "^19.0.2",
+    "eslint": "^8.57.1",
+    "eslint-config-next": "^15.5.4",
+    "typescript": "^5.7.2"
+  }
+}

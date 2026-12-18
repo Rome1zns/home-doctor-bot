@@ -1,0 +1,14 @@
+node_modules
+.next
+out
+build
+*.tsbuildinfo
+.env
+.env*.local
+.vercel
+.DS_Store
+*.log
+.open-next
+.wrangler
+.dev.vars
+.dev.vars.*
